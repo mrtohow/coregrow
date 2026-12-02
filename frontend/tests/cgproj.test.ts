@@ -246,3 +246,13 @@ test("new footage fills the sequence; resolution presets keep or refill the fram
   assert.deepEqual(v().props.transform, { x: 0, y: 0, scale: 1, fit: "stretch" });
   assert.equal(d.tracks.find((t) => t.kind === "audio")!.clips[0].props.transform.fit, "fill");  // audio untouched
 });
+
+test("the first video sets the sequence (size, rate, shape) even with titles or audio already there", () => {
+  let d = addText(empty(), 0);
+  const vert = { id: "v", kind: "video", width: 1080, height: 1920, fps: "30/1", duration_s: 5 };
+  const a = autoSequence(d, vert);
+  assert.ok(a.changed);
+  assert.deepEqual([a.doc.timeline.width, a.doc.timeline.height, a.doc.timeline.fps, a.doc.export.aspect], [1080, 1920, "30/1", "9:16"]);
+  d = addMedia(a.doc, vert, 0);
+  assert.equal(autoSequence(d, { ...vert, width: 3840, height: 2160 }).changed, false);  // later clips don't change it
+});

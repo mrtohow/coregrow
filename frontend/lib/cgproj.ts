@@ -269,11 +269,14 @@ export function addMedia(d: Doc, m: MediaLike, at: number, audio: AudioMode = "l
 
 /** First video added to an empty timeline sets the sequence (resolution + exact frame rate). */
 export function autoSequence(d: Doc, m: MediaLike): { doc: Doc; changed: boolean } {
-  const empty = d.tracks.every((t) => t.clips.length === 0);
+  // the first video sets the sequence: titles, adjustment layers and audio already on the timeline don't count
+  const empty = d.tracks.every((t) => t.clips.every((c) => !c.media_id || t.kind === "audio"));
   if (!empty || m.kind !== "video" || !m.width || !m.height || !m.fps) return { doc: d, changed: false };
   const same = d.timeline.width === m.width && d.timeline.height === m.height && d.timeline.fps === m.fps;
   if (same) return { doc: d, changed: false };
-  return { doc: { ...d, timeline: { ...d.timeline, width: m.width, height: m.height, fps: m.fps } }, changed: true };
+  const r = m.width / m.height;
+  const aspect = Math.abs(r - 16 / 9) < 0.02 ? "16:9" : Math.abs(r - 9 / 16) < 0.02 ? "9:16" : Math.abs(r - 1) < 0.02 ? "1:1" : d.export.aspect;
+  return { doc: { ...d, timeline: { ...d.timeline, width: m.width, height: m.height, fps: m.fps }, export: { ...d.export, aspect } }, changed: true };
 }
 
 export function addText(d: Doc, at: number, text = "New title"): Doc {

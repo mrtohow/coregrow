@@ -177,11 +177,22 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const aspect = doc.timeline.width / doc.timeline.height;
+  // size the picture to the largest box of the sequence's shape that fits the viewer: no padding, no border
+  const [area, setArea] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setArea({ w: e.contentRect.width, h: e.contentRect.height }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const fw = area.w && area.h ? Math.floor(Math.min(area.w, area.h * aspect)) : 0;
+  const fh = fw ? Math.floor(fw / aspect) : 0;
   const duration = doc.tracks.reduce((m, t) => t.clips.reduce((mm, c) => Math.max(mm, end(c)), m), 0);
   const adjFilter = bypassGrade ? "" : adjust.map(gradeFilter).filter(Boolean).join(" ");
 
   return (
-    <div ref={box} className={`group flex items-center justify-center bg-black ${pseudo ? "fixed inset-0 z-[100] h-screen w-screen" : "relative h-full"} ${full ? "p-0" : "p-3"} ${full && !chrome ? "cursor-none" : ""}`}
+    <div ref={box} className={`group flex items-center justify-center overflow-hidden ${full ? "bg-black" : "bg-ink-950"} ${pseudo ? "fixed inset-0 z-[100] h-screen w-screen" : "relative h-full w-full"} ${full && !chrome ? "cursor-none" : ""}`}
       onDoubleClick={toggleFull} onMouseMove={full ? wake : undefined}>
       {!full && (
         <button onClick={toggleFull} onDoubleClick={(e) => e.stopPropagation()} title="Full screen (⌘F, or double-click the picture)" aria-label="Full screen viewer"
@@ -199,7 +210,7 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
           <button onClick={toggleFull} aria-label="Exit full screen" title="Exit full screen (Esc)" className="rounded p-2 text-white hover:bg-white/15"><Minimize2 className="h-5 w-5" /></button>
         </div>
       )}
-      <div className="relative max-h-full max-w-full overflow-hidden bg-black" style={{ aspectRatio: `${aspect}`, height: "100%", containerType: "size" }}>
+      <div className="relative shrink-0 overflow-hidden bg-black" style={fw ? { width: fw, height: fh, containerType: "size" } : { aspectRatio: `${aspect}`, height: "100%", maxWidth: "100%", containerType: "size" }}>
         {adjust.map((c) => <GradeDefs key={c.id} clip={c} />)}
         <div className="absolute inset-0" style={{ filter: adjFilter || undefined }}>
           {layers.map((c, i) => <VisualLayer key={c.id} clip={c} m={c.media_id ? media[c.media_id] : null} doc={doc} base={i === 0} playhead={playhead} playing={playing} bypass={bypassGrade} />)}

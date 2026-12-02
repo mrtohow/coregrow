@@ -360,7 +360,7 @@ export function Editor({ projectId }: { projectId: string }) {
             <MediaPanel projectId={projectId} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />
           </aside>
           <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">
-            <section className="flex min-h-0 flex-col bg-black">
+            <section className="flex min-h-0 flex-col bg-ink-950">
               <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} onTogglePlay={() => setPlaying((v) => !v)} fps={fpsNum} /></div>
               <Transport doc={doc} playhead={playhead} playing={playing} fps={fpsNum} onPlay={() => setPlaying(!playing)} onStart={() => setPlayhead(0)} />
             </section>
@@ -369,7 +369,7 @@ export function Editor({ projectId }: { projectId: string }) {
         </div>
       ) : page === "deliver" ? (
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_520px]">
-          <section className="flex min-h-0 flex-col bg-black">
+          <section className="flex min-h-0 flex-col bg-ink-950">
             <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} onTogglePlay={() => setPlaying((v) => !v)} fps={fpsNum} /></div>
             <Transport doc={doc} playhead={playhead} playing={playing} fps={fpsNum} onPlay={() => setPlaying(!playing)} onStart={() => setPlayhead(0)} />
           </section>
@@ -403,7 +403,7 @@ export function Editor({ projectId }: { projectId: string }) {
             </div>
           </aside>
           {/* preview */}
-          <section className="relative flex min-h-0 flex-col bg-black">
+          <section className="relative flex min-h-0 flex-col bg-ink-950">
             <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} onTogglePlay={() => setPlaying((v) => !v)} fps={fpsNum} /></div>
             <div className="flex items-center justify-center gap-3 border-t border-ink-800 bg-ink-900 py-1.5">
               <Button size="sm" variant="ghost" onClick={() => setPlayhead(0)} aria-label="Go to start">|◀</Button>

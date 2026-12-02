@@ -80,7 +80,7 @@ export function ColorPage(p: {
             {copied && <p className="text-[10px] text-ink-400">A grade is copied. Paste it onto other clips.</p>}
           </>) : <p className="text-ink-400">Move the playhead over a clip, or pick one in the strip below.</p>}
         </aside>
-        <section className="flex min-h-0 flex-col bg-black">
+        <section className="flex min-h-0 flex-col bg-ink-950">
           <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={p.playing} onTime={p.onTime} bypassGrade={bypass} onTogglePlay={() => p.setPlaying(!p.playing)} fps={p.fps} /></div>
           <div className="flex items-center justify-center gap-2 border-t border-ink-800 bg-ink-900 py-1.5 text-xs">
             <Button size="sm" variant="ghost" onClick={() => go(idx - 1)} disabled={idx <= 0} aria-label="Previous clip (↑)" title="Previous clip (↑)"><ChevronLeft className="h-4 w-4" /></Button>
