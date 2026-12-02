@@ -3,6 +3,7 @@ import { CheckCircle2, XCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useMe } from "@/components/AppShell";
+import { SocialConnections } from "@/components/SocialConnections";
 import { Badge, Button, Card, ErrorBox, Input, Label, PageHeader, StatusBadge } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { bytes, when } from "@/lib/format";
@@ -18,6 +19,7 @@ function SettingsInner() {
   const [profile, setProfile] = useState({ display_name: me?.profile?.display_name || "", company: me?.profile?.company || "", industry: (me?.profile as any)?.industry || "" });
   const [pw, setPw] = useState({ current_password: "", new_password: "" });
   const [msg, setMsg] = useState<string | null>(null);
+  const [socialKey, setSocialKey] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   // back from connecting an account in the browser: refresh the list
   useEffect(() => {
@@ -51,28 +53,8 @@ function SettingsInner() {
         </Card>
         <SecurityCard owner={me?.user.role === "owner"} />
         {(msg || err) && <div className="lg:col-span-2">{msg && <p className="text-sm text-emerald-300">{msg}</p>}<ErrorBox error={err} /></div>}
-        {me?.user.role === "owner" && <AppKeysCard onChange={() => { sys.reload(); accounts.reload(); }} />}
-        <Card title="Social accounts">
-          <ul className="space-y-3 text-sm">
-            {sys.data?.social_providers.map((p: any) => {
-              const acc = accounts.data?.filter((a) => a.platform === p.platform) || [];
-              return (
-                <li key={p.platform} className="rounded-lg border border-ink-700 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium">{p.name}</span>
-                    {p.available ? <Button size="sm" onClick={async () => { try { const r = await api(`/social/${p.platform}/connect`); window.location.href = r.auth_url; } catch (e: any) { setErr(e.message); } }}>Connect</Button>
-                      : <Badge tone={p.implemented ? "amber" : "neutral"}>{p.implemented ? "credentials missing" : "not available yet"}</Badge>}
-                  </div>
-                  {acc.map((a) => (
-                    <div key={a.id} className="mt-2 flex items-center justify-between text-xs"><span>{a.account_name}</span><span className="flex items-center gap-2"><StatusBadge status={a.status} />
-                      {a.status === "connected" && <button className="text-ink-400 hover:text-red-300" onClick={async () => { await api(`/social/accounts/${a.id}`, { method: "DELETE" }); accounts.reload(); }}>Disconnect</button>}</span></div>
-                  ))}
-                  {!p.available && <p className="mt-2 text-[11px] text-ink-400">{p.requirements}</p>}
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
+        {me?.user.role === "owner" && <AppKeysCard onChange={() => { sys.reload(); accounts.reload(); setSocialKey((k) => k + 1); }} />}
+        <Card title="Social media accounts" className="lg:col-span-2"><div id="social" /><SocialConnections key={socialKey} owner={me?.user.role === "owner"} onChange={() => sys.reload()} /></Card>
         <Card title="System">
           <ErrorBox error={sys.error} />
           {sys.data && (

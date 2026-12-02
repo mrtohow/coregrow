@@ -119,6 +119,73 @@ def duplicate_project(pid: str, request: Request, db: Session = Depends(get_db),
     return ser(p)
 
 
+RENDER_ACTIVE = ("queued", "rendering", "quality_check")
+
+
+def _own_media(db: Session, p: Project) -> list:
+    """Media that belongs only to this project: uploaded to it or rendered from it, and used nowhere else."""
+    from app.models import BrandAsset, TimelineClip, TimelineTrack
+    ids = {m.id for m in db.query(MediaFile).filter_by(project_id=p.id)}
+    ids |= {a.media_file_id for a in db.query(ProjectAsset).filter_by(project_id=p.id) if a.media_file_id}
+    ids |= {r.output_media_id for r in db.query(RenderJob).filter_by(project_id=p.id) if r.output_media_id}
+    out = []
+    for m in db.query(MediaFile).filter(MediaFile.id.in_(ids)).all() if ids else []:
+        if m.project_id not in (None, p.id):
+            continue
+        if db.query(ProjectAsset).filter(ProjectAsset.media_file_id == m.id, ProjectAsset.project_id != p.id).first():
+            continue
+        if (db.query(TimelineClip).join(TimelineTrack, TimelineClip.track_id == TimelineTrack.id)
+                .join(Timeline, TimelineTrack.timeline_id == Timeline.id)
+                .filter(TimelineClip.media_file_id == m.id, Timeline.project_id != p.id).first()):
+            continue
+        if db.query(ContentItem).filter_by(media_file_id=m.id).first() or db.query(BrandAsset).filter_by(media_file_id=m.id).first():
+            continue  # used by a post or a saved LUT/brand asset: keep it
+        out.append(m)
+    return out
+
+
+@router.get("/projects/{pid}/delete-preview")
+def delete_preview(pid: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """What deleting this project would remove, so the app can ask clearly first."""
+    p = _project(db, pid, user)
+    media = _own_media(db, p)
+    return {"timelines": len(p.timelines), "renders": db.query(RenderJob).filter_by(project_id=p.id).count(),
+            "busy": db.query(RenderJob).filter(RenderJob.project_id == p.id, RenderJob.status.in_(RENDER_ACTIVE)).count(),
+            "media_files": len(media), "media_bytes": sum(m.size_bytes or 0 for m in media)}
+
+
+@router.delete("/projects/{pid}")
+def delete_project(pid: str, request: Request, delete_media: bool = False, db: Session = Depends(get_db),
+                   user: User = Depends(require_role("editor"))):
+    """Deletes the project, its timelines, versions and render history. With delete_media=true (owner only) it also
+    deletes the uploaded originals and finished renders that no other project, post or brand asset uses."""
+    p = _project(db, pid, user)
+    if delete_media and user.role != "owner":
+        raise HTTPException(403, "Only the owner can delete uploaded media")
+    if db.query(RenderJob).filter(RenderJob.project_id == p.id, RenderJob.status.in_(RENDER_ACTIVE)).first():
+        raise HTTPException(409, "A render of this project is still running. Cancel it first, then delete the project.")
+    media = _own_media(db, p) if delete_media else []
+    name = p.name
+    db.query(ContentItem).filter_by(project_id=p.id).update({"project_id": None})
+    from app.models import AITask, UploadSession
+    db.query(AITask).filter_by(project_id=p.id).update({"project_id": None})
+    db.query(UploadSession).filter_by(project_id=p.id).update({"project_id": None})
+    db.query(RenderJob).filter_by(project_id=p.id).delete()
+    db.query(ProjectAsset).filter_by(project_id=p.id).delete()
+    db.delete(p)  # timelines, tracks, clips and versions go with it
+    db.flush()
+    st, freed = get_storage(), 0
+    for m in media:
+        for k in (m.storage_key, m.proxy_key, m.thumbnail_key):
+            if k:
+                st.delete(k)
+        freed += m.size_bytes or 0
+        db.delete(m)
+    audit(db, request, user.id, "project.delete", "project", pid, name=name, media_deleted=len(media), bytes_freed=freed)
+    db.commit()
+    return {"deleted": True, "media_deleted": len(media), "bytes_freed": freed}
+
+
 def _fresh_ids(doc: cgproj.CgProj) -> cgproj.CgProj:
     import uuid
     links = {}

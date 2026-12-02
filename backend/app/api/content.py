@@ -338,8 +338,18 @@ def callback(platform: str, request: Request, code: str = Query(None), state: st
 
 
 @router.delete("/social/accounts/{aid}")
-def disconnect(aid: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("owner"))):
+def disconnect(aid: str, request: Request, forget: bool = False, db: Session = Depends(get_db),
+               user: User = Depends(require_role("owner"))):
+    """Disconnect: forget the sign-in and cancel scheduled posts. forget=true on an already disconnected account
+    removes it from the list (past posts keep their history)."""
     a = get_owned(db, SocialAccount, aid, user.id)
+    if forget:
+        if a.status == "connected":
+            raise HTTPException(409, "Disconnect the account first")
+        audit(db, request, user.id, "social.remove", "social_account", a.id, platform=a.platform)
+        db.delete(a)
+        db.commit()
+        return {"deleted": True}
     a.encrypted_tokens, a.status = None, "disconnected"
     db.query(PublishedPost).filter_by(social_account_id=a.id, status="scheduled").update({"status": "cancelled"})
     audit(db, request, user.id, "social.disconnect", "social_account", a.id)

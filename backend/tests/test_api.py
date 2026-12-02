@@ -419,3 +419,50 @@ def test_lut_upload_and_exact_graded_frame(auth, tmp_path):
         assert r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
     assert plain.content != graded.content
     assert auth.post(f"/api/v1/media/{clip['id']}/graded-frame", json={"grade": {"lut_id": "nope"}}).status_code == 404
+
+
+@needs_ffmpeg
+def test_delete_project_keeps_shared_media_and_optionally_frees_its_own(auth, tmp_path):
+    from app.services.storage import get_storage
+    a = auth.post(f"{API}/projects", json={"name": "Old test"}).json()
+    b = auth.post(f"{API}/projects", json={"name": "Keeper"}).json()
+    own = upload(auth, make_clip(tmp_path / "own.mp4", seconds=1), a["id"])
+    shared = upload(auth, make_clip(tmp_path / "shared.mp4", seconds=1, tone=660), a["id"])
+    assert upload(auth, tmp_path / "shared.mp4", b["id"])["id"] == shared["id"]  # same file, also in project B
+
+    pv = auth.get(f"{API}/projects/{a['id']}/delete-preview").json()
+    assert (pv["timelines"], pv["media_files"], pv["busy"]) == (1, 1, 0) and pv["media_bytes"] == own["size_bytes"]
+
+    # keep media: project goes, both videos stay in the library
+    r = auth.delete(f"{API}/projects/{a['id']}")
+    assert r.status_code == 200 and r.json()["media_deleted"] == 0
+    assert auth.get(f"{API}/projects/{a['id']}").status_code == 404
+    assert all(p["id"] != a["id"] for p in auth.get(f"{API}/projects").json())
+    assert auth.get(f"{API}/media/{own['id']}").status_code == 200
+
+    # delete media too: only what no other project uses
+    c = auth.post(f"{API}/projects", json={"name": "Throwaway"}).json()
+    gone = upload(auth, make_clip(tmp_path / "gone.mp4", seconds=1, tone=550), c["id"])
+    upload(auth, tmp_path / "shared.mp4", c["id"])
+    path = Path(get_storage().local_path(gone["storage_key"]))
+    assert path.exists()
+    r = auth.delete(f"{API}/projects/{c['id']}?delete_media=true").json()
+    assert r["media_deleted"] == 1 and r["bytes_freed"] == gone["size_bytes"]
+    assert auth.get(f"{API}/media/{gone['id']}").status_code == 404 and not path.exists()
+    assert auth.get(f"{API}/media/{shared['id']}").status_code == 200
+    assert auth.get(f"{API}/projects/{b['id']}").status_code == 200
+
+
+def test_social_disconnect_then_remove(auth):
+    with SessionLocal() as db:
+        owner = db.query(User).filter_by(email=OWNER["email"]).first()
+        a = SocialAccount(owner_id=owner.id, platform="youtube", external_id="chan-1", account_name="Test channel",
+                          status="connected", scopes=[], encrypted_tokens=CredentialVault().encrypt({"access_token": "x"}))
+        db.add(a)
+        db.commit()
+        aid = a.id
+    assert auth.delete(f"{API}/social/accounts/{aid}?forget=true").status_code == 409  # must disconnect first
+    r = auth.delete(f"{API}/social/accounts/{aid}").json()
+    assert r["status"] == "disconnected" and not r.get("encrypted_tokens")
+    assert auth.delete(f"{API}/social/accounts/{aid}?forget=true").json() == {"deleted": True}
+    assert all(x["id"] != aid for x in auth.get(f"{API}/social/accounts").json())

@@ -3,13 +3,15 @@ import { ExternalLink, RotateCcw, Send } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Badge, Button, Card, Empty, ErrorBox, Input, Label, PageHeader, Select, StatusBadge } from "@/components/ui";
+import { useMe } from "@/components/AppShell";
+import { SocialConnections } from "@/components/SocialConnections";
 import { api, useApi } from "@/lib/api";
 import { when } from "@/lib/format";
 
 export default function Publishing() {
   const approved = useApi<any[]>("/content?status=approved");
   const accounts = useApi<any[]>("/social/accounts");
-  const providers = useApi<any[]>("/social/providers");
+  const me = useMe();
   const posts = useApi<any[]>("/publishing/posts", { poll: (d) => (d?.some((p) => ["scheduled", "queued", "uploading"].includes(p.status)) ? 10000 : 30000) });
   const [sel, setSel] = useState({ item: "", account: "", at: "", privacy: "private" });
   const [err, setErr] = useState<string | null>(null);
@@ -23,7 +25,7 @@ export default function Publishing() {
         <div className="space-y-6">
           <Card title="Schedule approved content">
             {!connected.length ? (
-              <Empty title="No connected accounts">Connect a platform in <Link href="/settings" className="text-brand-300">Settings</Link> first.</Empty>
+              <Empty title="No connected accounts">Press Connect under Social media accounts below first.</Empty>
             ) : !approved.data?.length ? (
               <Empty title="Nothing approved yet">Approve items in the <Link href="/approvals" className="text-brand-300">Approval Centre</Link>.</Empty>
             ) : (
@@ -47,16 +49,7 @@ export default function Publishing() {
               </div>
             )}
           </Card>
-          <Card title="Platforms">
-            <ul className="space-y-2 text-xs">
-              {providers.data?.map((p) => (
-                <li key={p.platform} className="flex items-start justify-between gap-2">
-                  <span className="font-medium">{p.name}</span>
-                  {p.available ? <Badge tone="green">ready</Badge> : p.implemented ? <Badge tone="amber">needs credentials</Badge> : <Badge>not available yet</Badge>}
-                </li>
-              ))}
-            </ul>
-          </Card>
+          <Card title="Social media accounts"><SocialConnections owner={me?.user.role === "owner"} onChange={() => { accounts.reload(); posts.reload(); }} /></Card>
         </div>
         <Card title="Posts" pad={false}>
           <ErrorBox error={posts.error} onRetry={posts.reload} />
