@@ -4,3 +4,4 @@ storage
 work
 .env
 .pytest_cache
+.venv

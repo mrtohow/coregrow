@@ -1,5 +1,7 @@
 # Deploying Coregrow AI
 
+**Hostinger:** step-by-step for a download page on Business hosting and the full app on a VPS is in [deploy/hostinger/README.md](../deploy/hostinger/README.md).
+
 ## Recommended production layout
 
 | Component | Suggested service |
@@ -54,7 +56,7 @@ The API and all workers must share the same database, Redis and storage bucket.
 3. **Database.**
    ```bash
    alembic upgrade head
-   python -m app.cli create-owner info@coregrow.co.uk     # prompts for the password; nothing is stored in code
+   python -m app.cli create-owner --email info@coregrow.co.uk     # prompts for the password; nothing is stored in code
    python -m app.cli seed-brand
    ```
    Run `alembic upgrade head` on every deploy, before the new API version starts.

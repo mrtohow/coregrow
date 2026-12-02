@@ -39,3 +39,9 @@ desktop/.pyi-work/
 .idea/
 .vscode/
 .claude/
+
+# Hostinger build output (installers, server package, generated secrets)
+deploy/hostinger/out/
+deploy/hostinger/vps/server.env
+deploy/hostinger/vps/backups/
+deploy/hostinger/vps/.owner-created

@@ -1,0 +1,17 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:3000
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+	# uploads arrive in 16 MB chunks; allow some headroom
+	request_body {
+		max_size 64MB
+	}
+	reverse_proxy api:8000
+}

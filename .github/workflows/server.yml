@@ -1,0 +1,68 @@
+# Starts the Hostinger VPS stack (deploy/hostinger/vps) exactly as install.sh does — Postgres, Redis, API,
+# Celery worker + beat, web and Caddy with HTTPS — and checks it end to end. Uses throwaway secrets and
+# *.localhost names (Caddy issues local certificates for those), so nothing real is touched.
+name: Online server (VPS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["backend/**", "frontend/**", "deploy/hostinger/vps/**", ".github/workflows/server.yml"]
+  pull_request:
+
+jobs:
+  stack:
+    runs-on: ubuntu-24.04
+    defaults: {run: {working-directory: deploy/hostinger/vps}}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Throwaway settings
+        run: |
+          umask 077
+          cat > .env <<EOF
+          APP_DOMAIN=app.localhost
+          API_DOMAIN=api.localhost
+          ACME_EMAIL=ci@example.com
+          OWNER_EMAIL=owner@example.com
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          WORKER_CONCURRENCY=1
+          EOF
+          cat > server.env <<EOF
+          ENVIRONMENT=production
+          COOKIE_SECURE=true
+          SECRET_KEY=$(openssl rand -base64 64 | tr -d '\n=' | tr '+/' '-_')
+          CREDENTIALS_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+          FRONTEND_ORIGINS=["https://app.localhost"]
+          FRONTEND_URL=https://app.localhost
+          PUBLIC_API_URL=https://api.localhost
+          STORAGE_BACKEND=local
+          STORAGE_LOCAL_ROOT=/data/storage
+          WORK_DIR=/data/work
+          PROCESSING_LOCATION=cloud
+          GPU_ENCODING=false
+          HW_DECODING=false
+          EMAIL_BACKEND=smtp
+          EMAIL_FROM='Coregrow AI <owner@example.com>'
+          SMTP_HOST='smtp.invalid'
+          SMTP_PORT=465
+          SMTP_SECURITY=ssl
+          EOF
+      - name: Build and start
+        run: docker compose up -d --build --wait --wait-timeout 600
+      - name: Create owner
+        run: |
+          docker compose exec -T -e PW="$(openssl rand -hex 16)" api python -c "import os; from app.cli import create_owner; create_owner('owner@example.com', os.environ['PW'])"
+      - name: Check over HTTPS through Caddy
+        run: |
+          R="--resolve app.localhost:443:127.0.0.1 --resolve api.localhost:443:127.0.0.1"
+          for i in $(seq 1 30); do curl -skf $R https://api.localhost/health && break; sleep 2; done
+          curl -skf $R https://api.localhost/health | grep -q ok
+          curl -skf $R https://app.localhost/login | grep -qi coregrow
+          echo "--- setup stays locked on the server"
+          test "$(curl -sk $R -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{"email":"x@example.com","password":"aaaaaaaaaaaaaaaa"}' https://api.localhost/api/v1/auth/setup-owner)" = 403
+          echo "--- FFmpeg and Celery worker"
+          docker compose exec -T api ffmpeg -hide_banner -version | head -1
+          docker compose exec -T worker celery -A app.worker inspect ping -t 10
+      - name: Logs
+        if: always()
+        run: docker compose ps; docker compose logs --tail 80
