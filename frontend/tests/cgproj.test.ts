@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addMedia, addText, deleteClip, docDuration, end, findClip, moveClip, snap, splitClip, toggleTransition, trimClip, type Doc,
+  addMedia, addText, deleteClip, docDuration, end, fillEnlargement, findClip, moveClip, orientationOf, setOrientation, snap, splitClip, toggleTransition, trimClip, type Doc,
 } from "../lib/cgproj.ts";
 
 function empty(): Doc {
@@ -157,4 +157,31 @@ test("group changes apply to every track in the group", () => {
   d = updateGroup(d, a1.id, { muted: true });
   assert.ok(d.tracks.every((t) => t.muted));
   assert.equal(a2.id, d.tracks[1].id);
+});
+
+
+test("switching to vertical keeps the quality class, fills the frame and is reversible", () => {
+  let d = addMedia(empty(), { ...clipVid, width: 1920, height: 1080 }, 0);
+  d = addText(d, 0);
+  const v = setOrientation(d, "vertical");
+  assert.equal(orientationOf(v), "vertical");
+  assert.deepEqual([v.timeline.width, v.timeline.height], [1080, 1920]);
+  assert.equal(v.export.aspect, "9:16");
+  const video = v.tracks.find((t) => t.kind === "video")!.clips[0];
+  assert.equal(video.props.transform.fit, "fill");
+  const title = v.tracks.find((t) => t.kind === "text")!.clips[0];
+  assert.equal(title.props.transform.fit, "fit"); // titles are not cropped
+  assert.ok(Math.abs(fillEnlargement(v, { width: 1920, height: 1080 }) - 1920 / 1080) < 1e-9);
+  const sq = setOrientation(v, "square");
+  assert.deepEqual([sq.timeline.width, sq.timeline.height], [1080, 1080]);
+  const back = setOrientation(sq, "horizontal");
+  assert.deepEqual([back.timeline.width, back.timeline.height], [1920, 1080]);
+  assert.equal(back.export.aspect, "16:9");
+  // 720p stays 720p; a clip the user repositioned keeps its own framing
+  let e = addMedia({ ...empty(), timeline: { ...empty().timeline, width: 1280, height: 720 } }, clipVid, 0);
+  const id = e.tracks.find((t) => t.kind === "video")!.clips[0].id;
+  e = { ...e, tracks: e.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => c.id === id ? { ...c, props: { ...c.props, transform: { ...c.props.transform, x: 100 } } } : c) })) };
+  const ev = setOrientation(e, "vertical");
+  assert.deepEqual([ev.timeline.width, ev.timeline.height], [720, 1280]);
+  assert.equal(ev.tracks.find((t) => t.kind === "video")!.clips[0].props.transform.fit, "fit");
 });

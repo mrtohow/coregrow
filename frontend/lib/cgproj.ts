@@ -506,3 +506,35 @@ export function normalise(d: Doc): Doc {
     })),
   };
 }
+
+// ---------------------------------------------------------------- orientation (horizontal / vertical / square)
+export type Orientation = "horizontal" | "vertical" | "square";
+const ORIENT_ASPECT: Record<Orientation, string> = { horizontal: "16:9", vertical: "9:16", square: "1:1" };
+const even = (n: number) => { const r = Math.round(n); return r % 2 ? r + 1 : r; };
+
+export function orientationOf(d: Doc): Orientation {
+  const { width: w, height: h } = d.timeline;
+  return w === h ? "square" : w > h ? "horizontal" : "vertical";
+}
+
+/** Change the sequence shape, keeping its quality class (720p stays 720p: 1280×720 → 720×1280).
+ *  Video clips you haven't repositioned are set to Fill, so they cover the new frame (cropped, centred)
+ *  instead of sitting in black bars. The export aspect follows. Undo restores everything. */
+export function setOrientation(d: Doc, o: Orientation): Doc {
+  if (orientationOf(d) === o && d.export.aspect === ORIENT_ASPECT[o]) return d;
+  const short = Math.min(d.timeline.width, d.timeline.height);
+  const long = even((short * 16) / 9);
+  const [width, height] = o === "horizontal" ? [long, short] : o === "vertical" ? [short, long] : [short, short];
+  const untouched = (c: Clip) => c.props.transform.x === 0 && c.props.transform.y === 0 && c.props.transform.scale === 1;
+  const tracks = d.tracks.map((t) => t.kind !== "video" ? t : {
+    ...t, clips: t.clips.map((c) => c.media_id && untouched(c) && c.props.transform.fit !== "fill"
+      ? { ...c, props: { ...c.props, transform: { ...c.props.transform, fit: "fill" as const } } } : c),
+  });
+  return { ...d, timeline: { ...d.timeline, width, height }, tracks, export: { ...d.export, aspect: ORIENT_ASPECT[o] } };
+}
+
+/** How much a source frame is enlarged to fill the sequence (1 = no enlargement). */
+export function fillEnlargement(d: Doc, m: { width?: number | null; height?: number | null }): number {
+  if (!m.width || !m.height) return 1;
+  return Math.max(d.timeline.width / m.width, d.timeline.height / m.height);
+}

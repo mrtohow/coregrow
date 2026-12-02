@@ -1,13 +1,13 @@
 "use client";
 import {
-  ArrowLeft, Captions, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, Redo2, Save, Scissors, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, Captions, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
 import {
   addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
-  duplicateClip, findClip, linkClips, linkedIds, normalise, pasteClips, splitClip, unlink,
+  duplicateClip, fillEnlargement, findClip, linkClips, linkedIds, normalise, Orientation, orientationOf, pasteClips, setOrientation, splitClip, unlink,
 } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
@@ -285,6 +285,7 @@ export function Editor({ projectId }: { projectId: string }) {
           onChange={(e) => setAudioMode(e.target.value as AudioMode)}>
           <option value="linked">Video audio: attached</option><option value="separate">Video audio: separate clip</option><option value="video_only">Video audio: leave out</option>
         </Select>
+        {doc && <OrientationSwitch doc={doc} media={media} onChange={change} />}
         <div className="mx-1 h-5 w-px bg-ink-700" />
         <Button size="sm" variant={snapOn ? "secondary" : "ghost"} onClick={() => setSnapOn(!snapOn)} title="Magnetic snapping (N)" aria-pressed={snapOn}><Magnet className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" onClick={() => setZoom((z) => Math.max(4, z / 1.5))} aria-label="Zoom out"><ZoomOut className="h-4 w-4" /></Button>
@@ -451,6 +452,42 @@ function CaptionsPanel({ doc, playhead, onChange }: { doc: Doc; playhead: number
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+
+const ORIENTATIONS: [Orientation, string, typeof Square][] = [
+  ["horizontal", "Horizontal 16:9 (YouTube, website)", RectangleHorizontal],
+  ["vertical", "Vertical 9:16 (TikTok, Reels, Shorts)", RectangleVertical],
+  ["square", "Square 1:1 (feed posts)", Square],
+];
+
+/** One click between horizontal, vertical and square. Clips fill the new frame; undo reverts. */
+function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<string, any>; onChange: (d: Doc) => void }) {
+  const cur = orientationOf(doc);
+  let enlarge = 1;
+  for (const t of doc.tracks) if (t.kind === "video") for (const c of t.clips) {
+    const m = c.media_id ? media[c.media_id] : null;
+    if (m && c.props.transform.fit === "fill") enlarge = Math.max(enlarge, fillEnlargement(doc, m) * c.props.transform.scale);
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <div role="radiogroup" aria-label="Video shape" className="flex h-8 items-center rounded-lg border border-ink-700 bg-ink-850 p-0.5">
+        {ORIENTATIONS.map(([o, label, Icon]) => (
+          <button key={o} role="radio" aria-checked={cur === o} title={label} aria-label={label}
+            onClick={() => onChange(setOrientation(doc, o))}
+            className={`flex h-7 items-center gap-1 rounded-md px-2 text-xs ${cur === o ? "bg-brand-600 text-white" : "text-ink-300 hover:bg-ink-700"}`}>
+            <Icon className="h-3.5 w-3.5" /><span className="hidden xl:inline">{o === "horizontal" ? "16:9" : o === "vertical" ? "9:16" : "1:1"}</span>
+          </button>
+        ))}
+      </div>
+      <span className="text-[11px] text-ink-400">{doc.timeline.width}×{doc.timeline.height}</span>
+      {enlarge > 1.05 && (
+        <span className="text-[11px] text-amber-300" title="Fill crops the sides and enlarges the picture. Move a clip's X position in the Inspector to choose what stays in frame. The export will say UPSCALED.">
+          footage enlarged {enlarge.toFixed(1)}× to fill
+        </span>
+      )}
     </div>
   );
 }
