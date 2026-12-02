@@ -1,7 +1,7 @@
 "use client";
 import { ArrowDown, ArrowUp, Link2, Plus, Trash2, Unlink } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Clip, Doc, findClip, fits, linkedIds, Mask, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
+import { Clip, Doc, findClip, Fit, fits, frameAll, linkedIds, Mask, setSequenceSize, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
 import { api, API_URL } from "@/lib/api";
 import { PROFILE_LABEL } from "@/lib/format";
 import { uploadFile } from "@/lib/upload";
@@ -108,9 +108,10 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
 
       {visual && (
           <Section title="Transform">
-            <Select value={p.transform.fit} onChange={(e) => setT("fit", e.target.value)}>
-              <option value="fit">Fit (letterbox)</option><option value="fill">Fill (crop to frame)</option>
-            </Select>
+            <FitButtons value={p.transform.fit} onChange={(f) => set((c) => ({ ...c, props: { ...c.props, transform: { ...c.props.transform, fit: f } } }))} />
+            {(p.transform.scale !== 1 || p.transform.x !== 0 || p.transform.y !== 0) && (
+              <button className="text-[11px] text-brand-300 hover:underline" onClick={() => set((c) => ({ ...c, props: { ...c.props, transform: { ...c.props.transform, x: 0, y: 0, scale: 1 } } }))}>Reset to frame (100%, centred)</button>
+            )}
             <Slider label="Scale" reset={1} value={p.transform.scale} min={0.1} max={3} step={0.01} onChange={(v) => setT("scale", v)} />
             <Slider label="Position X" value={p.transform.x} min={-doc.timeline.width} max={doc.timeline.width} onChange={(v) => setT("x", v)} unit="px" />
             <Slider label="Position Y" value={p.transform.y} min={-doc.timeline.height} max={doc.timeline.height} onChange={(v) => setT("y", v)} unit="px" />
@@ -254,9 +255,34 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
   );
 }
 
+const FITS: [Fit, string, string][] = [
+  ["fit", "Fit", "Whole picture visible; black bars where the shape differs"],
+  ["fill", "Fill", "Covers the whole frame; crops the edges where the shape differs"],
+  ["stretch", "Stretch", "Covers the whole frame by stretching the picture (distorts if the shape differs)"],
+];
+
+export function FitButtons({ value, onChange }: { value?: Fit; onChange: (f: Fit) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Frame" className="grid grid-cols-3 gap-1 rounded-lg border border-ink-700 bg-ink-850 p-0.5">
+      {FITS.map(([f, label, tip]) => (
+        <button key={f} role="radio" aria-checked={value === f} title={tip} onClick={() => onChange(f)}
+          className={`rounded-md px-2 py-1 text-xs ${value === f ? "bg-brand-600 text-white" : "text-ink-300 hover:bg-ink-700"}`}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+const PRESETS: [string, [string, number, number][]][] = [
+  ["Landscape 16:9", [["4K", 3840, 2160], ["1080p", 1920, 1080], ["720p", 1280, 720]]],
+  ["Vertical 9:16", [["4K", 2160, 3840], ["1080p", 1080, 1920], ["720p", 720, 1280]]],
+  ["Square 1:1", [["2160", 2160, 2160], ["1080", 1080, 1080], ["720", 720, 720]]],
+];
+
 function SequencePanel({ doc, onChange }: { doc: Doc; onChange: (d: Doc) => void }) {
   const tl = doc.timeline;
   const setTl = (patch: Partial<Doc["timeline"]>) => onChange({ ...doc, timeline: { ...tl, ...patch } });
+  const fits = new Set(doc.tracks.filter((t) => t.kind === "video").flatMap((t) => t.clips.filter((c) => c.media_id).map((c) => c.props.transform.fit)));
+  const allFit = fits.size === 1 ? [...fits][0] : undefined;
   return (
     <div className="text-sm">
       <Section title="Sequence">
@@ -265,10 +291,22 @@ function SequencePanel({ doc, onChange }: { doc: Doc; onChange: (d: Doc) => void
           <div><Label>Width</Label><Input type="number" step={2} min={16} max={8192} value={tl.width} onChange={(e) => setTl({ width: Math.max(16, Math.round(Number(e.target.value) / 2) * 2) })} /></div>
           <div><Label>Height</Label><Input type="number" step={2} min={16} max={8192} value={tl.height} onChange={(e) => setTl({ height: Math.max(16, Math.round(Number(e.target.value) / 2) * 2) })} /></div>
         </div>
-        <div className="flex flex-wrap gap-1">
-          {[["4K UHD", 3840, 2160], ["1080p", 1920, 1080], ["9:16", 1080, 1920], ["1:1", 1080, 1080]].map(([l, w, h]) => (
-            <button key={l as string} className="rounded bg-ink-800 px-1.5 py-0.5 text-[10px] hover:bg-ink-700" onClick={() => setTl({ width: w as number, height: h as number })}>{l}</button>
+        <div className="space-y-1">
+          {PRESETS.map(([group, sizes]) => (
+            <div key={group} className="flex items-center gap-1">
+              <span className="w-24 shrink-0 text-[10px] text-ink-400">{group}</span>
+              {sizes.map(([l, w, h]) => {
+                const on = tl.width === w && tl.height === h;
+                return <button key={l} aria-pressed={on} title={`${w}×${h}`} onClick={() => onChange(setSequenceSize(doc, w, h))}
+                  className={`rounded px-1.5 py-0.5 text-[10px] ${on ? "bg-brand-600 text-white" : "bg-ink-800 hover:bg-ink-700"}`}>{l}</button>;
+              })}
+            </div>
           ))}
+        </div>
+        <div className="space-y-1">
+          <Label>Frame all clips to the sequence</Label>
+          <FitButtons value={allFit} onChange={(f) => onChange(frameAll(doc, f))} />
+          <p className="text-[10px] leading-snug text-ink-400">Fill = no black bars (crops edges if the shape differs). Fit = whole picture with bars. Resets each clip to 100%, centred. Picture-in-picture clips are kept.</p>
         </div>
         <div><Label>Frame rate</Label>
           <Select value={tl.fps} onChange={(e) => setTl({ fps: e.target.value })}>

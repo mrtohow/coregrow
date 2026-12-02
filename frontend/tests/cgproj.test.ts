@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addMedia, addText, deleteClip, docDuration, end, fillEnlargement, findClip, linkCandidates, linkClips, normalise, splitAllAt, moveClip, orientationOf, setOrientation, snap, splitClip, toggleTransition, trimClip, type Doc,
-  neutralWheels, puckToRgb, rgbToPuck, wheelChannels,
+  frameAll, setSequenceSize, neutralWheels, puckToRgb, rgbToPuck, wheelChannels,
 } from "../lib/cgproj.ts";
 
 function empty(): Doc {
@@ -181,7 +181,7 @@ test("switching to vertical keeps the quality class, fills the frame and is reve
   // 720p stays 720p; a clip the user repositioned keeps its own framing
   let e = addMedia({ ...empty(), timeline: { ...empty().timeline, width: 1280, height: 720 } }, clipVid, 0);
   const id = e.tracks.find((t) => t.kind === "video")!.clips[0].id;
-  e = { ...e, tracks: e.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => c.id === id ? { ...c, props: { ...c.props, transform: { ...c.props.transform, x: 100 } } } : c) })) };
+  e = { ...e, tracks: e.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => c.id === id ? { ...c, props: { ...c.props, transform: { ...c.props.transform, x: 100, fit: "fit" as const } } } : c) })) };
   const ev = setOrientation(e, "vertical");
   assert.deepEqual([ev.timeline.width, ev.timeline.height], [720, 1280]);
   assert.equal(ev.tracks.find((t) => t.kind === "video")!.clips[0].props.transform.fit, "fit");
@@ -230,4 +230,19 @@ test("colour wheels: same maths as the export, puck round trip, old projects get
   const g = old.tracks[0].clips[0].props.grade;
   assert.equal(g.exposure, 1);
   assert.deepEqual(g.wheels.gain, { r: 0, g: 0, b: 0, y: 0 });
+});
+
+test("new footage fills the sequence; resolution presets keep or refill the frame; frame all", () => {
+  let d = addMedia(empty(), clipVid, 0);
+  const v = () => d.tracks.find((t) => t.kind === "video")!.clips[0];
+  assert.equal(v().props.transform.fit, "fill");
+  d = frameAll(d, "fit");
+  assert.equal(v().props.transform.fit, "fit");
+  d = setSequenceSize(d, 1280, 720);  // same shape: untouched
+  assert.deepEqual([d.timeline.width, d.timeline.height, v().props.transform.fit], [1280, 720, "fit"]);
+  d = setSequenceSize(d, 1080, 1920);  // landscape -> vertical: refill so there are no black bars
+  assert.deepEqual([d.timeline.width, d.timeline.height, v().props.transform.fit, d.export.aspect], [1080, 1920, "fill", "9:16"]);
+  d = frameAll(d, "stretch");
+  assert.deepEqual(v().props.transform, { x: 0, y: 0, scale: 1, fit: "stretch" });
+  assert.equal(d.tracks.find((t) => t.kind === "audio")!.clips[0].props.transform.fit, "fill");  // audio untouched
 });

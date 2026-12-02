@@ -90,17 +90,19 @@ function VisualLayer({ clip, m, doc, base, playhead, playing, bypass }: { clip: 
   const src = m?.kind === "image" ? null : m?.proxy_url;
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
+  // The grade filter and opacity go on a wrapper, not on the <video> itself: on macOS a filtered video element
+  // can be drawn as a hardware overlay that skips the filter's input and shows only its colour offset (a flat tint).
+  const outer: CSSProperties = { filter: bypass ? undefined : gradeFilter(clip) || undefined, opacity: p.opacity * (base ? 1 : fadeGain(clip, playhead)) };
   const style: CSSProperties = {
-    filter: bypass ? undefined : gradeFilter(clip), opacity: p.opacity * (base ? 1 : fadeGain(clip, playhead)),
-    objectFit: p.transform.fit === "fill" ? "cover" : "contain",
+    objectFit: p.transform.fit === "fill" ? "cover" : p.transform.fit === "stretch" ? "fill" : "contain",
     transform: `translate(${(p.transform.x / doc.timeline.width) * 100}%, ${(p.transform.y / doc.timeline.height) * 100}%) scale(${p.transform.scale})`,
     ...maskStyle(clip),
   };
   const gammaDef = <GradeDefs clip={clip} />;
-  if (src) return <>{gammaDef}<video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></>;
+  if (src) return <>{gammaDef}<div className="absolute inset-0" style={outer}><video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></div></>;
   if (m?.kind === "image" && m.thumbnail_url) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <>{gammaDef}<img src={m.thumbnail_url} alt="" className="absolute inset-0 h-full w-full" style={style} /></>;
+    return <>{gammaDef}<div className="absolute inset-0" style={outer}><img src={m.thumbnail_url} alt="" className="absolute inset-0 h-full w-full" style={style} /></div></>;
   }
   return base ? <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">{m && !m.proxy_url ? "Preparing preview proxy…" : "Media missing"}</div> : null;
 }

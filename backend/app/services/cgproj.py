@@ -61,7 +61,7 @@ class Transform(BaseModel):
     x: float = 0.0  # pixels offset from centre in output space
     y: float = 0.0
     scale: float = Field(1.0, gt=0, le=8)
-    fit: Literal["fit", "fill"] = "fit"  # fit = letterbox/pillarbox, fill = crop to fill frame
+    fit: Literal["fit", "fill", "stretch"] = "fit"  # fit = letterbox/pillarbox, fill = crop to fill frame, stretch = distort to the frame
 
 
 class TextStyle(BaseModel):

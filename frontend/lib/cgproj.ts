@@ -41,11 +41,13 @@ export function rgbToPuck(w: Wheel): { x: number; y: number } {
   const k = 0.5;
   return { x: w.b / 1.8556 / k, y: w.r / 1.5748 / k };
 }
+/** How a clip sits in the sequence frame: fit = whole picture (bars), fill = cover the frame (crops), stretch = cover by distorting. */
+export type Fit = "fit" | "fill" | "stretch";
 export type Mask = { shape: "rectangle" | "ellipse"; x: number; y: number; w: number; h: number; feather: number; invert: boolean };
 export type ClipProps = {
   opacity: number; volume: number; fade_in: number; fade_out: number;
   gain_db: number; eq: { low: number; mid: number; high: number }; noise_reduction: number; speed: number; mask: Mask | null;
-  transform: { x: number; y: number; scale: number; fit: "fit" | "fill" };
+  transform: { x: number; y: number; scale: number; fit: Fit };
   grade: Grade; keyframes: Record<string, Keyframe[]>; text?: string | null;
   style: { font: string; size: number; color: string; box: boolean; box_color: string; position: "top" | "center" | "bottom" | "lower_third" };
   label?: string | null;
@@ -228,7 +230,9 @@ export function dropMedia(d: Doc, m: MediaLike, at: number, opts: { trackId?: st
 }
 
 function mkClip(mediaId: string, start: number, length: number): Clip {
-  return { id: uid(), media_id: mediaId, start, in_point: 0, out_point: length, link: null, props: defaultProps(), effects: [] };
+  // new footage covers the whole sequence frame (no black bars); switch a clip to Fit in the Inspector to see all of it
+  const props = defaultProps();
+  return { id: uid(), media_id: mediaId, start, in_point: 0, out_point: length, link: null, props: { ...props, transform: { ...props.transform, fit: "fill" } }, effects: [] };
 }
 
 /** Insert at the playhead from the media panel's + button: next free slot on the first track (V1/A1). */
@@ -571,6 +575,34 @@ export function setOrientation(d: Doc, o: Orientation): Doc {
       ? { ...c, props: { ...c.props, transform: { ...c.props.transform, fit: "fill" as const } } } : c),
   });
   return { ...d, timeline: { ...d.timeline, width, height }, tracks, export: { ...d.export, aspect: ORIENT_ASPECT[o] } };
+}
+
+/** Change the sequence resolution (720p / 1080p / 4K, landscape or vertical). When the shape changes,
+ *  footage you haven't repositioned is set to Fill so it still covers the frame. */
+export function setSequenceSize(d: Doc, width: number, height: number): Doc {
+  width = even(width); height = even(height);
+  const sameShape = Math.abs(width / height - d.timeline.width / d.timeline.height) < 0.01;
+  const o: Orientation = width === height ? "square" : width > height ? "horizontal" : "vertical";
+  const aspect = Math.abs(width / height - 16 / 9) < 0.01 || Math.abs(width / height - 9 / 16) < 0.01 || width === height ? ORIENT_ASPECT[o] : d.export.aspect;
+  const untouched = (c: Clip) => c.props.transform.x === 0 && c.props.transform.y === 0 && c.props.transform.scale === 1;
+  const tracks = sameShape ? d.tracks : d.tracks.map((t) => t.kind !== "video" ? t : {
+    ...t, clips: t.clips.map((c) => c.media_id && untouched(c) && c.props.transform.fit === "fit"
+      ? { ...c, props: { ...c.props, transform: { ...c.props.transform, fit: "fill" as const } } } : c),
+  });
+  return { ...d, timeline: { ...d.timeline, width, height }, tracks, export: { ...d.export, aspect } };
+}
+
+/** "Frame all clips": put every picture clip (video and image, any track) to fit / fill / stretch,
+ *  centred at 100%. Picture-in-picture clips on upper tracks are left alone unless `all` is set. */
+export function frameAll(d: Doc, fit: Fit, all = false): Doc {
+  const pics = d.tracks.filter((t) => t.kind === "video" || t.kind === "graphics");
+  const tracks = d.tracks.map((t) => {
+    if (!pics.includes(t)) return t;
+    const base = t === pics[0];
+    return { ...t, clips: t.clips.map((c) => !c.media_id || (!base && !all && c.props.transform.scale < 1) ? c
+      : { ...c, props: { ...c.props, transform: { ...c.props.transform, fit, x: 0, y: 0, scale: 1 } } }) };
+  });
+  return { ...d, tracks };
 }
 
 /** How much a source frame is enlarged to fill the sequence (1 = no enlargement). */

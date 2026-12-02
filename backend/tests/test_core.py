@@ -175,3 +175,18 @@ def test_plan_rejects_cycles():
 def test_no_agent_can_publish():
     actions = {a for acts in workforce.AGENTS.values() for a in acts}
     assert not any("publish" in a and a != "prepare_posts" for a in actions)
+
+
+def test_fit_fill_and_stretch_framing_in_the_export_graph(tmp_path):
+    """720p landscape footage in a 720x1280 vertical sequence: fit = bars, fill = cover (crop), stretch = exact frame."""
+    def scale_for(fit):
+        d = _doc(1280, 720, res="1280x720", aspect="9:16", fit=fit, allow=True)
+        plan = render.plan_export(d)
+        assert (plan["width"], plan["height"]) == (720, 1280)
+        args = render.build_command(d, {"m": "/x/in.mp4"}, plan, str(tmp_path / "o.mp4"), str(tmp_path))
+        graph = open(args[args.index("-/filter_complex") + 1]).read()
+        import re
+        return re.search(r"scale=(\d+):(\d+):flags", graph).groups()
+    assert scale_for("fit") == ("720", "406")
+    assert scale_for("fill") == ("2276", "1280")
+    assert scale_for("stretch") == ("720", "1280")

@@ -542,7 +542,7 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
   let enlarge = 1;
   for (const t of doc.tracks) if (t.kind === "video") for (const c of t.clips) {
     const m = c.media_id ? media[c.media_id] : null;
-    if (m && c.props.transform.fit === "fill") enlarge = Math.max(enlarge, fillEnlargement(doc, m) * c.props.transform.scale);
+    if (m && c.props.transform.fit !== "fit") enlarge = Math.max(enlarge, fillEnlargement(doc, m) * c.props.transform.scale);
   }
   return (
     <div className="flex items-center gap-2">

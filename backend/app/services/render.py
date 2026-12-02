@@ -81,7 +81,7 @@ def rendered_tracks(doc: CgProj) -> List[TrackDoc]:
 def clip_scale(clip: ClipDoc, src_w: int, src_h: int, out_w: int, out_h: int) -> float:
     """How much the clip's source pixels are enlarged (>1) or reduced (<1) in the output."""
     t = clip.props.transform
-    if t.fit == "fill":
+    if t.fit in ("fill", "stretch"):  # stretch enlarges each axis separately; report the larger one
         s = max(out_w / src_w, out_h / src_h)
     else:
         s = min(out_w / src_w, out_h / src_h)
@@ -495,7 +495,7 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
             t = c.props.transform
             sw, sh = m["width"], m["height"]
             sc = clip_scale(c, sw, sh, W, H)
-            tw, th = _even(sw * sc), _even(sh * sc)
+            tw, th = (_even(W * t.scale), _even(H * t.scale)) if t.fit == "stretch" else (_even(sw * sc), _even(sh * sc))
             chain.append(f"scale={tw}:{th}:flags={upscale_flags if sc > 1 else 'lanczos'}")
             chain.append("format=yuva444p10le")
             if c.props.mask is not None:
