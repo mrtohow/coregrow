@@ -125,10 +125,10 @@ export function MediaPanel({ projectId, media, onAdd, onChanged }: { projectId: 
       <div className="border-b border-ink-700 p-3">
         <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-ink-500 px-3 py-3 text-xs text-ink-200 hover:border-brand-500"
           onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); send(Array.from(e.dataTransfer.files)); }}>
-          <Upload className="h-4 w-4" /> Upload footage, audio, Sony XML
+          <Upload className="h-4 w-4" /> Upload videos (MP4, MOV…), audio, images
           <input type="file" multiple className="hidden" accept="video/*,audio/*,image/*,.xml,.XML,.mxf,.MXF,.cube" onChange={(e) => send(Array.from(e.target.files || []))} />
         </label>
-        <p className="mt-2 text-[10px] leading-snug text-ink-400">Drag clips onto the timeline — tracks are created automatically. Originals are stored untouched and never converted. Large 4K files upload in resumable chunks. Add Sony <code>M01.XML</code> sidecars for reliable S-Log3 identification.</p>
+        <p className="mt-2 text-[10px] leading-snug text-ink-400">Drag clips onto the timeline — tracks are created automatically. Originals are stored untouched and never converted. Large 4K files upload in resumable chunks. Optional, Sony cameras only: add the <code>M01.XML</code> file next to each clip for reliable S-Log3 detection.</p>
         {Object.values(uploads).filter((u) => u.status !== "done").map((u) => (
           <div key={u.file} className="mt-2 text-[11px]">
             <div className="flex justify-between"><span className="truncate">{u.file}</span><span>{u.status === "finishing" ? "verifying…" : `${Math.round((u.sent / u.total) * 100)}%`}</span></div>
