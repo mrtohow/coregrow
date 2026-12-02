@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.jsonsafe import finite
 from app.api.common import get_owned, ser
 from app.config import get_settings
 from app.db import get_db
@@ -49,7 +50,7 @@ def media_out(m: MediaFile) -> dict:
         "colour_profile": m.color_profile, "colour_profile_source": m.color_profile_source,
         "camera": {k: v for k, v in (m.camera or {}).items() if k in ("manufacturer", "model", "gamma", "primaries", "capture_fps")},
     }
-    return d
+    return finite(d)
 
 
 @router.post("/uploads")

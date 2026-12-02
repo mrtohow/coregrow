@@ -11,6 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.jsonsafe import finite
 from app.models import MediaFile, Notification, ProjectAsset, User
 from app.services import analysis, color, probe
 from app.services.storage import ensure_local, get_storage
@@ -204,7 +205,7 @@ def analyse_media(db: Session, media_id: str) -> MediaFile:
             apply_probe(m, info)
             if m.kind == "video":
                 fps = probe.fps_float(m.fps)
-                m.analysis = analysis.analyse(src, m.color_profile, m.width, m.height, fps, m.bit_depth, m.duration_s)
+                m.analysis = finite(analysis.analyse(src, m.color_profile, m.width, m.height, fps, m.bit_depth, m.duration_s))
                 if m.analysis.get("suspected_log") and m.color_profile_source in ("container", "none"):
                     m.color_profile, m.color_profile_source = "unknown", "suspected"
                 from app.services.performance import get_performance
@@ -213,7 +214,7 @@ def analyse_media(db: Session, media_id: str) -> MediaFile:
                 if (m.audio or {}).get("codec"):
                     make_waveform(m, src)
             elif m.kind == "audio":
-                m.analysis = {"audio": analysis.measure_audio(src)}
+                m.analysis = finite({"audio": analysis.measure_audio(src)})
                 make_waveform(m, src)
         m.status = "ready"
         if m.kind == "video" and m.color_profile in ("unknown",):

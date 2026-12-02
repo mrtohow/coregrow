@@ -327,3 +327,23 @@ def test_auto_edit_versions_and_slog3_render(auth, tmp_path):
     # an approval request can be opened directly from the render
     item = auth.post(f"{API}/renders/{job['id']}/to-content").json()
     assert item["status"] == "pending_approval"
+
+
+def test_media_list_survives_nan_and_infinity(auth):
+    """Silent audio gives a -inf noise floor and blank frames a NaN blur score. Stored analysis with those
+    values must not break the media list (it used to return 500, leaving clips stuck on 'analysing')."""
+    from app.db import SessionLocal
+    from app.models import MediaFile, User
+    db = SessionLocal()
+    owner = db.query(User).filter_by(role="owner").first()
+    db.add(MediaFile(owner_id=owner.id, filename="silent.mp4", kind="video", storage_key="x/silent.mp4", sha256="0" * 64,
+                     size_bytes=10, status="ready", duration_s=float("nan"),
+                     analysis={"audio": {"noise_floor_db": float("-inf"), "rms_db": float("inf")},
+                               "stats": {"blur_mean": float("nan"), "ok": 1.5}}))
+    db.commit()
+    db.close()
+    r = auth.get("/api/v1/media")
+    assert r.status_code == 200
+    m = r.json()[0]
+    assert m["analysis"]["audio"]["noise_floor_db"] is None and m["analysis"]["stats"]["blur_mean"] is None
+    assert m["analysis"]["stats"]["ok"] == 1.5 and m["duration_s"] is None

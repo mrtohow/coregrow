@@ -6,6 +6,7 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from app.db import Base
+from app.jsonsafe import finite
 
 T = TypeVar("T", bound=Base)
 
@@ -21,7 +22,7 @@ def ser(obj: Any, exclude: Iterable[str] = ()) -> Dict[str, Any]:
         if col.key in ex:
             continue
         v = getattr(obj, col.key)
-        out[col.key] = v.isoformat() if isinstance(v, datetime) else v
+        out[col.key] = v.isoformat() if isinstance(v, datetime) else finite(v)
     return out
 
 
