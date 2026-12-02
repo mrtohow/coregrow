@@ -1,5 +1,7 @@
 "use client";
-import { CSSProperties, useEffect, useRef } from "react";
+import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
+import { CSSProperties, useEffect, useRef, useState } from "react";
+import { timecode } from "@/lib/format";
 import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, speedOf, Track, wheelChannels } from "@/lib/cgproj";
 
 /**
@@ -10,7 +12,7 @@ import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, 
  * separate elements so mute / solo / volume / fades are heard. The final render uses the
  * full-quality FFmpeg pipeline from the original files.
  */
-type Props = { doc: Doc; media: Record<string, any>; playhead: number; playing: boolean; onTime: (t: number) => void; bypassGrade?: boolean };
+type Props = { doc: Doc; media: Record<string, any>; playhead: number; playing: boolean; onTime: (t: number) => void; bypassGrade?: boolean; onTogglePlay?: () => void; fps?: number };
 
 const needsSvg = (c: Clip) => !!wheelChannels(c.props.grade.wheels) || Math.abs((c.props.grade.gamma || 1) - 1) > 1e-3;
 
@@ -115,7 +117,39 @@ function AudioVoice({ clip, track, m, playhead, playing }: { clip: Clip; track: 
   return <video ref={ref} src={src} className="hidden" playsInline preload="auto" />;
 }
 
-export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = false }: Props) {
+export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = false, onTogglePlay, fps = 25 }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const [native, setNative] = useState(false);
+  const [pseudo, setPseudo] = useState(false);  // fallback when the system refuses full screen: cover the window
+  const full = native || pseudo;
+  const [chrome, setChrome] = useState(true);
+  const hide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const toggleFull = () => {
+    if (pseudo) { setPseudo(false); return; }
+    if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+    const el = box.current;
+    if (!el?.requestFullscreen) { setPseudo(true); wake(); return; }
+    const fallback = () => { if (document.fullscreenElement !== el) { setPseudo(true); wake(); } };
+    // some windows refuse (rejects) or never answer the request: fill the window instead
+    const t = setTimeout(fallback, 400);
+    el.requestFullscreen().then(() => clearTimeout(t), () => { clearTimeout(t); fallback(); });
+  };
+  const toggleFullRef = useRef(toggleFull);
+  toggleFullRef.current = toggleFull;
+  const pseudoRef = useRef(pseudo);
+  pseudoRef.current = pseudo;
+  const wake = () => { setChrome(true); clearTimeout(hide.current); hide.current = setTimeout(() => setChrome(false), 2500); };
+  useEffect(() => {
+    const f = () => { const on = document.fullscreenElement === box.current; setNative(on); if (on) { setPseudo(false); wake(); } };
+    document.addEventListener("fullscreenchange", f);
+    // ⌘F / Ctrl+F: full-screen viewer (Esc leaves)
+    const k = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "f" && box.current?.isConnected) { e.preventDefault(); toggleFullRef.current(); }
+      if (e.key === "Escape" && pseudoRef.current) { e.preventDefault(); setPseudo(false); }
+    };
+    window.addEventListener("keydown", k);
+    return () => { document.removeEventListener("fullscreenchange", f); window.removeEventListener("keydown", k); clearTimeout(hide.current); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const layers = activeVisuals(doc, playhead);
   const texts = activeTexts(doc, playhead);
   const adjust = activeAdjustments(doc, playhead);
@@ -141,10 +175,28 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const aspect = doc.timeline.width / doc.timeline.height;
+  const duration = doc.tracks.reduce((m, t) => t.clips.reduce((mm, c) => Math.max(mm, end(c)), m), 0);
   const adjFilter = bypassGrade ? "" : adjust.map(gradeFilter).filter(Boolean).join(" ");
 
   return (
-    <div className="flex h-full items-center justify-center bg-black p-3">
+    <div ref={box} className={`group flex items-center justify-center bg-black ${pseudo ? "fixed inset-0 z-[100] h-screen w-screen" : "relative h-full"} ${full ? "p-0" : "p-3"} ${full && !chrome ? "cursor-none" : ""}`}
+      onDoubleClick={toggleFull} onMouseMove={full ? wake : undefined}>
+      {!full && (
+        <button onClick={toggleFull} onDoubleClick={(e) => e.stopPropagation()} title="Full screen (⌘F, or double-click the picture)" aria-label="Full screen viewer"
+          className="absolute bottom-2 right-2 z-20 rounded-md bg-black/60 p-1.5 text-ink-200 opacity-60 hover:bg-black/80 hover:text-white hover:opacity-100 group-hover:opacity-100">
+          <Maximize2 className="h-4 w-4" />
+        </button>
+      )}
+      {full && (
+        <div onDoubleClick={(e) => e.stopPropagation()} className={`absolute inset-x-0 bottom-0 z-20 flex items-center gap-3 bg-gradient-to-t from-black/90 to-transparent px-5 pb-4 pt-10 transition-opacity ${chrome ? "opacity-100" : "pointer-events-none opacity-0"}`}>
+          {onTogglePlay && <button onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"} className="rounded-full bg-white/15 p-2 text-white hover:bg-white/25">{playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}</button>}
+          <span className="font-mono text-sm text-white/90">{timecode(playhead, fps)}</span>
+          <input type="range" min={0} max={Math.max(0.01, duration)} step={1 / fps} value={Math.min(playhead, duration)} aria-label="Position" className="flex-1"
+            onChange={(e) => onTime(Number(e.target.value))} />
+          <span className="font-mono text-sm text-white/60">{timecode(duration, fps)}</span>
+          <button onClick={toggleFull} aria-label="Exit full screen" title="Exit full screen (Esc)" className="rounded p-2 text-white hover:bg-white/15"><Minimize2 className="h-5 w-5" /></button>
+        </div>
+      )}
       <div className="relative max-h-full max-w-full overflow-hidden bg-black" style={{ aspectRatio: `${aspect}`, height: "100%", containerType: "size" }}>
         {adjust.map((c) => <GradeDefs key={c.id} clip={c} />)}
         <div className="absolute inset-0" style={{ filter: adjFilter || undefined }}>

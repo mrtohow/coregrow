@@ -11,7 +11,8 @@ import {
 } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
-import { ColorPage, timecode } from "./ColorPage";
+import { timecode } from "@/lib/format";
+import { ColorPage } from "./ColorPage";
 import { ExportPanel } from "./ExportPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
@@ -360,7 +361,7 @@ export function Editor({ projectId }: { projectId: string }) {
           </aside>
           <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">
             <section className="flex min-h-0 flex-col bg-black">
-              <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} /></div>
+              <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} onTogglePlay={() => setPlaying((v) => !v)} fps={fpsNum} /></div>
               <Transport doc={doc} playhead={playhead} playing={playing} fps={fpsNum} onPlay={() => setPlaying(!playing)} onStart={() => setPlayhead(0)} />
             </section>
             <ExchangeCard timelineId={timelineId} report={importReport} onImport={importCg} onClearReport={() => setImportReport(null)} />
@@ -369,7 +370,7 @@ export function Editor({ projectId }: { projectId: string }) {
       ) : page === "deliver" ? (
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_520px]">
           <section className="flex min-h-0 flex-col bg-black">
-            <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} /></div>
+            <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} onTogglePlay={() => setPlaying((v) => !v)} fps={fpsNum} /></div>
             <Transport doc={doc} playhead={playhead} playing={playing} fps={fpsNum} onPlay={() => setPlaying(!playing)} onStart={() => setPlayhead(0)} />
           </section>
           <aside className="min-h-0 border-l border-ink-700">
@@ -403,7 +404,7 @@ export function Editor({ projectId }: { projectId: string }) {
           </aside>
           {/* preview */}
           <section className="relative flex min-h-0 flex-col bg-black">
-            <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} /></div>
+            <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} onTogglePlay={() => setPlaying((v) => !v)} fps={fpsNum} /></div>
             <div className="flex items-center justify-center gap-3 border-t border-ink-800 bg-ink-900 py-1.5">
               <Button size="sm" variant="ghost" onClick={() => setPlayhead(0)} aria-label="Go to start">|◀</Button>
               <Button size="sm" variant="secondary" onClick={() => setPlaying(!playing)} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
@@ -568,7 +569,7 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
 const KEYS: [string, string][] = [
   ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
   ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["S", "Snapping on/off"],
-  ["T", "Add title"], ["Space", "Play / pause"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
+  ["T", "Add title"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
   ["= / -", "Zoom in / out"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
 ];
 

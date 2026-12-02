@@ -44,3 +44,11 @@ export const PROFILE_LABEL: Record<string, string> = {
   hlg: "HLG",
   unknown: "Unknown profile",
 };
+
+/** HH:MM:SS:FF at the given frame rate. */
+export function timecode(t: number, fps: number) {
+  const n = Math.round(fps);
+  const fr = Math.max(0, Math.round(t * fps));
+  const s = Math.floor(fr / n);
+  return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}:${String(fr % n).padStart(2, "0")}`;
+}

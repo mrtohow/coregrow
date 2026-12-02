@@ -5,7 +5,7 @@ import { API_URL } from "@/lib/api";
 import {
   activeVisual, Clip, defaultProps, Doc, end, findClip, Grade, neutralWheels, puckToRgb, rgbToPuck, Track, updateClip, Wheel, WheelName,
 } from "@/lib/cgproj";
-import { PROFILE_LABEL } from "@/lib/format";
+import { PROFILE_LABEL, timecode } from "@/lib/format";
 import { Badge, Button, Select } from "../ui";
 import { LutPicker, Slider } from "./Inspector";
 import { Preview } from "./Preview";
@@ -14,12 +14,6 @@ const WHEELS: [WheelName, string, string][] = [
   ["lift", "Lift", "shadows"], ["gamma", "Gamma", "midtones"], ["gain", "Gain", "highlights"], ["offset", "Offset", "everything"],
 ];
 
-export function timecode(t: number, fps: number) {
-  const n = Math.round(fps);
-  const fr = Math.max(0, Math.round(t * fps));
-  const s = Math.floor(fr / n);
-  return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}:${String(fr % n).padStart(2, "0")}`;
-}
 
 const isGraded = (c: Clip) => {
   const g = c.props.grade, d = defaultProps().grade;
@@ -87,7 +81,7 @@ export function ColorPage(p: {
           </>) : <p className="text-ink-400">Move the playhead over a clip, or pick one in the strip below.</p>}
         </aside>
         <section className="flex min-h-0 flex-col bg-black">
-          <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={p.playing} onTime={p.onTime} bypassGrade={bypass} /></div>
+          <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={p.playing} onTime={p.onTime} bypassGrade={bypass} onTogglePlay={() => p.setPlaying(!p.playing)} fps={p.fps} /></div>
           <div className="flex items-center justify-center gap-2 border-t border-ink-800 bg-ink-900 py-1.5 text-xs">
             <Button size="sm" variant="ghost" onClick={() => go(idx - 1)} disabled={idx <= 0} aria-label="Previous clip (↑)" title="Previous clip (↑)"><ChevronLeft className="h-4 w-4" /></Button>
             <Button size="sm" variant="secondary" onClick={() => p.setPlaying(!p.playing)} aria-label={p.playing ? "Pause" : "Play"}>{p.playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
