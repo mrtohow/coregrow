@@ -55,6 +55,11 @@ function MediaItem({ m, onAdd, onChanged }: { m: any; onAdd: () => void; onChang
   const [err, setErr] = useState<string | null>(null);
   const draggable = m.status === "ready" && ["video", "audio", "image"].includes(m.kind);
   const needsProfile = m.kind === "video" && (m.color_profile === "unknown" || m.color_profile_source === "suspected");
+  async function setProfile(color_profile: string) {
+    setErr(null);
+    try { await api(`/media/${m.id}/color-profile`, { method: "POST", json: { color_profile } }); onChanged(); }
+    catch (er: any) { setErr(er.message); setOpen(true); }
+  }
   return (
     <li className={`rounded-lg border border-ink-700 bg-ink-850 ${draggable ? "cursor-grab active:cursor-grabbing" : ""}`} draggable={draggable}
       title={draggable ? "Drag onto the timeline" : undefined}
@@ -79,8 +84,14 @@ function MediaItem({ m, onAdd, onChanged }: { m: any; onAdd: () => void; onChang
         </div>
       </div>
       {needsProfile && (
-        <div className="flex items-center gap-2 border-t border-ink-700 px-2 py-1.5 text-[10px] text-amber-300">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-ink-700 px-2 py-1.5 text-[10px] text-amber-300">
           <AlertTriangle className="h-3 w-3" />{m.color_profile_source === "suspected" ? "Looks like log — confirm profile" : "Confirm colour profile"}
+          <span className="ml-auto flex gap-1">
+            <button className="rounded border border-ink-600 px-1.5 py-0.5 text-ink-100 hover:border-brand-400" title="Filmed normally (phone, stock, standard camera profile): keep the colours as they are"
+              onClick={() => setProfile("rec709")}>It&apos;s normal video</button>
+            <button className="rounded border border-ink-600 px-1.5 py-0.5 text-ink-100 hover:border-purple-400" title="Filmed in Sony S-Log3 / S-Gamut3.Cine: convert to normal colour"
+              onClick={() => setProfile("slog3_sgamut3cine")}>It&apos;s S-Log3</button>
+          </span>
         </div>
       )}
       {open && (
@@ -89,8 +100,7 @@ function MediaItem({ m, onAdd, onChanged }: { m: any; onAdd: () => void; onChang
           <Detected m={m} />
           {m.kind === "video" && (
             <Select className="h-8 py-0 text-xs" value={m.color_profile_source === "owner" ? m.color_profile : ""} aria-label="Confirm colour profile" onChange={async (e) => {
-              if (!e.target.value) return;
-              try { await api(`/media/${m.id}/color-profile`, { method: "POST", json: { color_profile: e.target.value } }); onChanged(); } catch (er: any) { setErr(er.message); }
+              if (e.target.value) await setProfile(e.target.value);
             }}>
               <option value="">Confirm input profile…</option>
               {Object.entries(PROFILE_LABEL).filter(([k]) => k !== "unknown").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
