@@ -16,6 +16,7 @@ function gradeFilter(c: Clip): string {
   const g = c.props.grade;
   return [
     g.exposure ? `brightness(${Math.pow(2, g.exposure * 0.5).toFixed(3)})` : "",
+    g.gamma && Math.abs(g.gamma - 1) > 1e-3 ? `url(#cg-gamma-${c.id})` : "",
     g.contrast ? `contrast(${(1 + g.contrast / 200).toFixed(3)})` : "",
     g.saturation ? `saturate(${(1 + g.saturation / 100).toFixed(3)})` : "",
     g.temperature > 0 ? `sepia(${(g.temperature / 400).toFixed(3)})` : "",
@@ -69,10 +70,16 @@ function VisualLayer({ clip, m, doc, base, playhead, playing }: { clip: Clip; m:
     transform: `translate(${(p.transform.x / doc.timeline.width) * 100}%, ${(p.transform.y / doc.timeline.height) * 100}%) scale(${p.transform.scale})`,
     ...maskStyle(clip),
   };
-  if (src) return <video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} />;
+  const g = p.grade.gamma || 1;
+  // CSS has no gamma filter: an SVG transfer function does the same as FFmpeg's eq=gamma (out = in^(1/gamma))
+  const gammaDef = Math.abs(g - 1) > 1e-3 ? (
+    <svg width="0" height="0" className="absolute" aria-hidden><filter id={`cg-gamma-${clip.id}`} colorInterpolationFilters="sRGB"><feComponentTransfer>
+      <feFuncR type="gamma" exponent={1 / g} /><feFuncG type="gamma" exponent={1 / g} /><feFuncB type="gamma" exponent={1 / g} />
+    </feComponentTransfer></filter></svg>) : null;
+  if (src) return <>{gammaDef}<video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></>;
   if (m?.kind === "image" && m.thumbnail_url) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={m.thumbnail_url} alt="" className="absolute inset-0 h-full w-full" style={style} />;
+    return <>{gammaDef}<img src={m.thumbnail_url} alt="" className="absolute inset-0 h-full w-full" style={style} /></>;
   }
   return base ? <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">{m && !m.proxy_url ? "Preparing preview proxy…" : "Media missing"}</div> : null;
 }

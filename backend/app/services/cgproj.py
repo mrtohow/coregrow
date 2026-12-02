@@ -36,6 +36,7 @@ class Grade(BaseModel):
     highlights: float = Field(0, ge=-100, le=100)
     shadows: float = Field(0, ge=-100, le=100)
     skin_tone: float = Field(0, ge=-100, le=100)
+    gamma: float = Field(1.0, ge=0.2, le=5.0)  # midtones: >1 brighter, <1 darker (blacks/whites fixed)
     lut_id: Optional[str] = None  # owner LUT from the Brand Library (validated against input profile)
 
 

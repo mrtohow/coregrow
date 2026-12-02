@@ -1,13 +1,13 @@
 "use client";
 import {
-  ArrowLeft, Captions, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
 import {
   addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
-  duplicateClip, fillEnlargement, findClip, linkClips, linkedIds, normalise, Orientation, orientationOf, pasteClips, setOrientation, splitClip, unlink,
+  duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, splitClip, unlink,
 } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
@@ -38,6 +38,8 @@ export function Editor({ projectId }: { projectId: string }) {
   const [playing, setPlaying] = useState(false);
   const [zoom, setZoom] = useState(40);
   const [snapOn, setSnapOn] = useState(true);
+  const [tool, setTool] = useState<"select" | "razor">("select");
+  const [showKeys, setShowKeys] = useState(false);
   const [audioMode, setAudioModeState] = useState<AudioMode>("linked");
   const [clipboard, setClipboard] = useState<ClipboardItem[]>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -195,11 +197,18 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (mod && k === "v" && clipboard.length && doc) { e.preventDefault(); change(pasteClips(doc, clipboard, playhead)); }
       else if (mod && k === "d" && selected && doc) { e.preventDefault(); change(duplicateClip(doc, selected)); }
       else if (mod && k === "l" && selected && doc) { e.preventDefault(); toggleLink(); }
+      else if (mod && k === "k" && doc) { e.preventDefault(); cutAtPlayhead(e.shiftKey); }
       else if (mod) return;
       else if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p); }
-      else if (k === "s" && selected && doc) change(splitClip(doc, selected, playhead));
-      else if (k === "n") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
-      else if ((e.key === "Delete" || e.key === "Backspace") && selected && doc) { change(deleteClip(doc, selected, e.shiftKey)); setSelected(null); }
+      else if (k === "v") { setTool("select"); }
+      else if (k === "c") { setTool("razor"); setToast("Razor: click a clip to cut it (V for selection)"); }
+      else if (k === "s" || k === "n") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
+      else if (k === "t" && doc) change(addText(doc, playhead));
+      else if (k === "=" || k === "+") setZoom((z) => Math.min(400, z * 1.5));
+      else if (k === "-") setZoom((z) => Math.max(4, z / 1.5));
+      else if (k === "?") setShowKeys((v) => !v);
+      else if (e.key === "Escape") { setTool("select"); setShowKeys(false); }
+      else if ((e.key === "Delete" || e.key === "Backspace") && selected && doc) { change(deleteClip(doc, selected, e.shiftKey || e.altKey)); setSelected(null); }
       else if (e.key === "ArrowLeft") setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / fpsNum)));
       else if (e.key === "ArrowRight") setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / fpsNum));
       else if (e.key === "Home") setPlayhead(0);
@@ -217,16 +226,23 @@ export function Editor({ projectId }: { projectId: string }) {
   // stop at the end
   useEffect(() => { if (doc && playing && playhead > docDuration(doc) + 0.5) setPlaying(false); }, [playhead, playing, doc]);
 
+  /** ⌘K cuts the selected clip (and its linked sound) at the playhead; ⇧⌘K or nothing selected cuts every track. */
+  function cutAtPlayhead(all = false) {
+    if (!doc) return;
+    if (!all && selected) { const f = findClip(doc, selected); if (f && f.clip.start < playhead && playhead < f.clip.start + (f.clip.out_point - f.clip.in_point) / (f.clip.props.speed || 1)) { change(splitClip(doc, selected, playhead)); return; } }
+    change(splitAllAt(doc, playhead));
+  }
+
   /** ⌘L: unlink a linked clip, or re-link picture and sound of the same media that start together. */
   function toggleLink() {
     if (!doc || !selected) return;
     const f = findClip(doc, selected);
     if (!f) return;
     if (f.clip.link) { change(unlink(doc, selected)); setToast("Unlinked — picture and sound now move independently"); return; }
-    const partners = doc.tracks.flatMap((t) => t.clips).filter((c) => c.id !== selected && c.media_id && c.media_id === f.clip.media_id && Math.abs(c.start - f.clip.start) < 1e-3 && !c.link);
-    if (!partners.length) { setToast("Nothing to link: needs the same media starting at the same time on another track"); return; }
-    change(linkClips(doc, [selected, ...partners.map((c) => c.id)]));
-    setToast("Linked");
+    const { ids, offset } = linkCandidates(doc, selected);
+    if (!ids.length) { setToast("Nothing to link: put the video and its own audio on the timeline so they overlap"); return; }
+    change(linkClips(doc, [selected, ...ids]));
+    setToast(Math.abs(offset) < 1 / fpsNum ? "Linked — picture and sound move together" : `Linked, but out of sync by ${offset > 0 ? "+" : ""}${offset.toFixed(2)}s`);
   }
 
   if (project.error) return <div className="p-6"><ErrorBox error={project.error} /></div>;
@@ -267,7 +283,7 @@ export function Editor({ projectId }: { projectId: string }) {
         <div className="mx-1 h-5 w-px bg-ink-700" />
         <Button size="sm" variant="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)"><Undo2 className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)"><Redo2 className="h-4 w-4" /></Button>
-        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(splitClip(doc, selected, playhead))} title="Split at playhead (S)"><Scissors className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(splitClip(doc, selected, playhead))} title="Cut at playhead (⌘K)"><Scissors className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(duplicateClip(doc, selected))} title="Duplicate (⌘D) · copy ⌘C · paste ⌘V"><Copy className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!selected} onClick={() => { if (doc && selected) { change(deleteClip(doc, selected)); setSelected(null); } }} title="Delete (Del, ⇧Del ripple)"><Trash2 className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!doc} onClick={() => doc && change(addText(doc, playhead))} title="Add title"><Type className="h-4 w-4" /></Button>
@@ -286,10 +302,6 @@ export function Editor({ projectId }: { projectId: string }) {
           <option value="linked">Video audio: attached</option><option value="separate">Video audio: separate clip</option><option value="video_only">Video audio: leave out</option>
         </Select>
         {doc && <OrientationSwitch doc={doc} media={media} onChange={change} />}
-        <div className="mx-1 h-5 w-px bg-ink-700" />
-        <Button size="sm" variant={snapOn ? "secondary" : "ghost"} onClick={() => setSnapOn(!snapOn)} title="Magnetic snapping (N)" aria-pressed={snapOn}><Magnet className="h-4 w-4" /></Button>
-        <Button size="sm" variant="ghost" onClick={() => setZoom((z) => Math.max(4, z / 1.5))} aria-label="Zoom out"><ZoomOut className="h-4 w-4" /></Button>
-        <Button size="sm" variant="ghost" onClick={() => setZoom((z) => Math.min(400, z * 1.5))} aria-label="Zoom in"><ZoomIn className="h-4 w-4" /></Button>
         <div className="ml-auto flex items-center gap-2">
           <span className={`flex items-center gap-1 text-[11px] ${conflict ? "text-red-300" : dirty ? "text-amber-300" : "text-ink-400"}`} title={`Autosave every ${autosaveSeconds}s`} aria-live="polite">
             <Clock className="h-3 w-3" />{status}
@@ -354,14 +366,22 @@ export function Editor({ projectId }: { projectId: string }) {
           </section>
           {/* inspector */}
           <aside className="hidden min-h-0 overflow-y-auto border-l border-ink-700 bg-ink-900 lg:block">
-            <Inspector doc={doc} clipId={selected} trackId={selectedTrack} media={media} luts={luts} playhead={playhead} onChange={(d) => change(d)} onSelectTrack={setSelectedTrack} />
+            <Inspector doc={doc} clipId={selected} trackId={selectedTrack} media={media} luts={luts} playhead={playhead} onChange={(d) => change(d)} onSelectTrack={setSelectedTrack} onLutsChanged={() => brand.reload()} />
           </aside>
           {/* timeline */}
-          <div className="col-span-full min-h-0 border-t border-ink-700">
+          <div className="col-span-full flex min-h-0 flex-col border-t border-ink-700">
+            <TimelineTools tool={tool} setTool={setTool} selectedLinked={!!(selected && doc && findClip(doc, selected)?.clip.link)} hasSelection={!!selected}
+              snapOn={snapOn} onSnap={() => setSnapOn(!snapOn)} onCut={() => cutAtPlayhead(false)} onCutAll={() => cutAtPlayhead(true)} onLink={toggleLink}
+              onRippleDelete={() => { if (doc && selected) { change(deleteClip(doc, selected, true)); setSelected(null); } }}
+              onAdjustment={() => doc && change(addAdjustment(doc, playhead))} onTitle={() => doc && change(addText(doc, playhead))}
+              onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys} />
+            <div className="min-h-0 flex-1">
             <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} fpsNum={fpsNum} snapOn={snapOn}
+              tool={tool} onRazor={(id, t) => { if (doc) { change(splitClip(doc, id, t)); setSelected(id); } }}
               onChange={change} onSelect={(id) => { setSelected(id); if (id) setSelectedTrack(null); }}
               onSelectTrack={(id) => { setSelectedTrack(id); setSelected(null); }}
               onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid) => placeMedia(id, at, tid)} />
+            </div>
           </div>
           <div className="col-span-full border-t border-ink-700 p-3 text-xs text-ink-300 lg:hidden">The full editor needs a wider screen. On tablet/mobile you can preview, play and export; use a desktop for detailed editing.</div>
         </div>
@@ -487,6 +507,56 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
         <span className="text-[11px] text-amber-300" title="Fill crops the sides and enlarges the picture. Move a clip's X position in the Inspector to choose what stays in frame. The export will say UPSCALED.">
           footage enlarged {enlarge.toFixed(1)}× to fill
         </span>
+      )}
+    </div>
+  );
+}
+
+
+const KEYS: [string, string][] = [
+  ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
+  ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["S", "Snapping on/off"],
+  ["T", "Add title"], ["Space", "Play / pause"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
+  ["= / -", "Zoom in / out"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
+];
+
+/** Premiere-style tool bar right above the tracks. */
+function TimelineTools(p: {
+  tool: "select" | "razor"; setTool: (t: "select" | "razor") => void; selectedLinked: boolean; hasSelection: boolean; snapOn: boolean;
+  onSnap: () => void; onCut: () => void; onCutAll: () => void; onLink: () => void; onRippleDelete: () => void; onAdjustment: () => void;
+  onTitle: () => void; onZoom: (f: number) => void; showKeys: boolean; setShowKeys: (v: boolean) => void;
+}) {
+  const B = ({ on, title, onClick, disabled, children }: { on?: boolean; title: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) => (
+    <button title={title} aria-label={title} aria-pressed={on} disabled={disabled} onClick={onClick}
+      className={`flex h-7 items-center gap-1 rounded-md px-2 text-[11px] disabled:opacity-40 ${on ? "bg-brand-600 text-white" : "text-ink-200 hover:bg-ink-700"}`}>{children}</button>
+  );
+  const Sep = () => <div className="mx-1 h-4 w-px bg-ink-700" />;
+  return (
+    <div className="relative flex flex-wrap items-center gap-0.5 border-b border-ink-700 bg-ink-900 px-2 py-1">
+      <B on={p.tool === "select"} title="Selection tool (V)" onClick={() => p.setTool("select")}><MousePointer2 className="h-3.5 w-3.5" /></B>
+      <B on={p.tool === "razor"} title="Razor tool (C): click a clip to cut it" onClick={() => p.setTool("razor")}><Scissors className="h-3.5 w-3.5" /></B>
+      <Sep />
+      <B title="Cut selected clip at playhead (⌘K)" onClick={p.onCut}><SquareSplitHorizontal className="h-3.5 w-3.5" /> Cut</B>
+      <B title="Cut all tracks at playhead (⇧⌘K)" onClick={p.onCutAll}><BetweenHorizontalStart className="h-3.5 w-3.5" /> Cut all</B>
+      <B title="Ripple delete: remove the clip and close the gap (⌥⌫)" disabled={!p.hasSelection} onClick={p.onRippleDelete}><Trash2 className="h-3.5 w-3.5" /> Ripple</B>
+      <Sep />
+      <B title={p.selectedLinked ? "Unlink video and audio (⌘L)" : "Link video and its audio (⌘L)"} disabled={!p.hasSelection} onClick={p.onLink}>
+        {p.selectedLinked ? <><Unlink className="h-3.5 w-3.5" /> Unlink</> : <><Link2 className="h-3.5 w-3.5" /> Link</>}
+      </B>
+      <Sep />
+      <B title="Adjustment layer at playhead: colour, LUT and effects for everything below it" onClick={p.onAdjustment}><Layers className="h-3.5 w-3.5" /> Adjustment</B>
+      <B title="Title at playhead (T)" onClick={p.onTitle}><Type className="h-3.5 w-3.5" /> Title</B>
+      <Sep />
+      <B on={p.snapOn} title="Snapping (S)" onClick={p.onSnap}><Magnet className="h-3.5 w-3.5" /></B>
+      <B title="Zoom out (-)" onClick={() => p.onZoom(1 / 1.5)}><ZoomOut className="h-3.5 w-3.5" /></B>
+      <B title="Zoom in (=)" onClick={() => p.onZoom(1.5)}><ZoomIn className="h-3.5 w-3.5" /></B>
+      <div className="ml-auto" />
+      <B on={p.showKeys} title="Keyboard shortcuts (?)" onClick={() => p.setShowKeys(!p.showKeys)}><Keyboard className="h-3.5 w-3.5" /> Shortcuts</B>
+      {p.showKeys && (
+        <div className="absolute bottom-full right-2 z-40 mb-1 w-80 rounded-lg border border-ink-700 bg-ink-900 p-3 text-[11px] shadow-xl">
+          <div className="mb-2 font-semibold text-ink-100">Keyboard shortcuts (Premiere-style)</div>
+          <table className="w-full"><tbody>{KEYS.map(([k, v]) => <tr key={k}><td className="py-0.5 pr-3 font-mono text-ink-100">{k}</td><td className="text-ink-300">{v}</td></tr>)}</tbody></table>
+        </div>
       )}
     </div>
   );

@@ -242,3 +242,47 @@ def signed_download(key: str = Query(...), exp: int = Query(...), sig: str = Que
     if not path or not Path(path).exists():
         raise HTTPException(404, "File not found")
     return FileResponse(path, filename=Path(key).name)
+
+
+class GradedFrameIn(BaseModel):
+    t: float = Field(0, ge=0)          # seconds into the source file
+    grade: dict = {}                   # the clip's grade (same schema as the timeline)
+    height: int = Field(540, ge=144, le=1080)
+
+
+@router.post("/media/{media_id}/graded-frame")
+def graded_frame(media_id: str, body: GradedFrameIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """One frame from the untouched original through the exact export colour chain (log transform, LUT,
+    exposure, gamma, curves...). The live preview can't apply 3D LUTs; this shows what the export will look like."""
+    import subprocess
+    from fastapi.responses import Response
+    from app.models import BrandAsset
+    from app.services import render
+    from app.services.cgproj import Grade
+    m = get_owned(db, MediaFile, media_id, user.id)
+    if m.kind not in ("video", "image"):
+        raise HTTPException(400, "Only video and image clips have a picture to grade")
+    try:
+        g = Grade(**body.grade)
+    except Exception as exc:
+        raise HTTPException(400, f"Invalid grade: {exc}")
+    lut_paths, lut_inputs = {}, {}
+    if g.lut_id:
+        ba = db.get(BrandAsset, g.lut_id)
+        if not ba or ba.owner_id != user.id or not ba.media_file_id:
+            raise HTTPException(404, "LUT not found")
+        lm = db.get(MediaFile, ba.media_file_id)
+        lut_paths[g.lut_id] = ensure_local(lm.storage_key, f"lut/{lm.id}")
+        lut_inputs[g.lut_id] = (ba.value or {}).get("input_profile")
+    s = get_settings()
+    src = ensure_local(m.storage_key, f"src/{m.id}")
+    profile = g.input_profile or m.color_profile or "unknown"
+    t = min(body.t, max((m.duration_s or 0) - 0.05, 0)) if m.kind == "video" else 0
+    vf = ",".join(render.colour_chain(g, profile, s.work_dir, lut_paths, lut_inputs)
+                  + [f"scale=-2:{body.height}:flags=bicubic", "format=yuvj420p"])
+    cmd = [s.ffmpeg_path, "-hide_banner", "-loglevel", "error", *(["-ss", f"{t:.3f}"] if t else []), "-i", src,
+           "-frames:v", "1", "-vf", vf, "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", "pipe:1"]
+    r = subprocess.run(cmd, capture_output=True, timeout=90)
+    if r.returncode != 0 or not r.stdout:
+        raise HTTPException(500, f"Couldn't render the frame: {r.stderr.decode(errors='replace')[-300:]}")
+    return Response(r.stdout, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addMedia, addText, deleteClip, docDuration, end, fillEnlargement, findClip, moveClip, orientationOf, setOrientation, snap, splitClip, toggleTransition, trimClip, type Doc,
+  addMedia, addText, deleteClip, docDuration, end, fillEnlargement, findClip, linkCandidates, linkClips, normalise, splitAllAt, moveClip, orientationOf, setOrientation, snap, splitClip, toggleTransition, trimClip, type Doc,
 } from "../lib/cgproj.ts";
 
 function empty(): Doc {
@@ -184,4 +184,30 @@ test("switching to vertical keeps the quality class, fills the frame and is reve
   const ev = setOrientation(e, "vertical");
   assert.deepEqual([ev.timeline.width, ev.timeline.height], [720, 1280]);
   assert.equal(ev.tracks.find((t) => t.kind === "video")!.clips[0].props.transform.fit, "fit");
+});
+
+
+test("cut all tracks at playhead, and unlink / relink video with its own audio", () => {
+  let d = addMedia(empty(), clipVid, 0); // V1 + linked A1, 0..10s
+  d = addText(d, 2);                     // title 2..5s
+  const cut = splitAllAt(d, 3);
+  for (const t of cut.tracks) assert.equal(t.clips.length, 2, `${t.kind} cut once`);
+  const v = d.tracks.find((t) => t.kind === "video")!.clips[0];
+  const u = unlink(d, v.id);
+  assert.equal(findClip(u, v.id)!.clip.link, null);
+  // moved audio out of sync by 0.5s: still linkable, and the offset is reported
+  const a = u.tracks.find((t) => t.kind === "audio")!.clips[0];
+  const moved = { ...u, tracks: u.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => c.id === a.id ? { ...c, start: 0.5 } : c) })) };
+  const cand = linkCandidates(moved, v.id);
+  assert.deepEqual(cand.ids, [a.id]);
+  assert.equal(cand.offset, 0.5);
+  const re = linkClips(moved, [v.id, ...cand.ids]);
+  assert.ok(findClip(re, v.id)!.clip.link && findClip(re, v.id)!.clip.link === findClip(re, a.id)!.clip.link);
+});
+
+test("old projects get gamma 1 when opened", () => {
+  const d = addMedia(empty(), clipVid, 0);
+  const old = { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => { const { gamma, ...g } = c.props.grade as any; return { ...c, props: { ...c.props, grade: g } }; }) })) };
+  const n = normalise(old as any);
+  assert.equal(n.tracks[0].clips[0].props.grade.gamma, 1);
 });

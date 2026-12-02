@@ -36,7 +36,7 @@ def run_render_job(db: Session, job_id: str) -> RenderJob:
             if m is None:
                 raise RuntimeError(f"Media {mid} is missing (deleted?)")
             media_paths[mid] = ensure_local(m.storage_key, f"src/{m.id}")
-        lut_paths = {}
+        lut_paths, lut_inputs = {}, {}
         for t in doc.tracks:
             for c in t.clips:
                 ids = [c.props.grade.lut_id] + [e.params.get("lut_id") for e in c.effects if e.type == "lut"]
@@ -45,6 +45,7 @@ def run_render_job(db: Session, job_id: str) -> RenderJob:
                     if ba and ba.media_file_id:
                         lm = db.get(MediaFile, ba.media_file_id)
                         lut_paths[lid] = ensure_local(lm.storage_key, f"lut/{lm.id}")
+                        lut_inputs[lid] = (ba.value or {}).get("input_profile")
         name = f"{(doc.project.get('name') or 'render')[:60]}-{plan['width']}x{plan['height']}"
         if plan["upscaled"]:
             name += "-UPSCALED"
@@ -87,7 +88,7 @@ def run_render_job(db: Session, job_id: str) -> RenderJob:
 
         def run(enc, hw):
             args = render.build_command(doc, media_paths, plan, str(out), str(work), lut_paths, encoder=enc,
-                                        hwaccel=hw, threads=threads)
+                                        hwaccel=hw, threads=threads, lut_inputs=lut_inputs)
             return render.run_ffmpeg(args, plan["duration_s"], progress, cancelled, budget["limit_bytes"])
 
         try:

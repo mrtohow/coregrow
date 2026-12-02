@@ -1,8 +1,10 @@
 "use client";
 import { ArrowDown, ArrowUp, Link2, Plus, Trash2, Unlink } from "lucide-react";
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { Clip, Doc, findClip, fits, linkedIds, Mask, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
+import { api, API_URL } from "@/lib/api";
 import { PROFILE_LABEL } from "@/lib/format";
+import { uploadFile } from "@/lib/upload";
 import { Badge, Button, Input, Label, Select, Textarea } from "../ui";
 
 const EFFECTS = ["blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "lut"];
@@ -23,8 +25,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return <div className="space-y-2.5 border-b border-ink-700 p-3"><div className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">{title}</div>{children}</div>;
 }
 
-export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChange, onSelectTrack }: {
-  doc: Doc; clipId: string | null; trackId: string | null; media: Record<string, any>; luts: any[]; playhead: number;
+export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChange, onSelectTrack, onLutsChanged = () => {} }: {
+  doc: Doc; clipId: string | null; trackId: string | null; media: Record<string, any>; luts: any[]; playhead: number; onLutsChanged?: () => void;
   onChange: (d: Doc) => void; onSelectTrack: (id: string | null) => void;
 }) {
   const f = clipId ? findClip(doc, clipId) : null;
@@ -165,18 +167,14 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
             <Slider label="Temperature" value={g.temperature} min={-100} max={100} onChange={(v) => setG("temperature", v)} />
             <Slider label="Tint" value={g.tint} min={-100} max={100} onChange={(v) => setG("tint", v)} />
             <Slider label="Contrast" value={g.contrast} min={-100} max={100} onChange={(v) => setG("contrast", v)} />
+            <Slider label="Gamma (midtones)" value={g.gamma ?? 1} min={0.2} max={3} step={0.01} reset={1} onChange={(v) => setG("gamma", v)} />
             <Slider label="Highlights" value={g.highlights} min={-100} max={100} onChange={(v) => setG("highlights", v)} />
             <Slider label="Shadows" value={g.shadows} min={-100} max={100} onChange={(v) => setG("shadows", v)} />
             <Slider label="Saturation" value={g.saturation} min={-100} max={100} onChange={(v) => setG("saturation", v)} />
             <Slider label="Skin tone" value={g.skin_tone} min={-100} max={100} onChange={(v) => setG("skin_tone", v)} />
-            <div>
-              <Label hint={`for ${PROFILE_LABEL[profile] || profile}`}>LUT</Label>
-              <Select value={g.lut_id || ""} onChange={(e) => setG("lut_id", e.target.value || null)}>
-                <option value="">None</option>
-                {compatibleLuts.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-              </Select>
-              {!compatibleLuts.length && <p className="mt-1 text-[11px] text-ink-400">No LUTs in the Brand Library declared for this input profile.</p>}
-            </div>
+            <LutPicker profile={profile} luts={luts} compatible={compatibleLuts} value={g.lut_id || null}
+              onPick={(id) => setG("lut_id", id)} onUploaded={(id) => { onLutsChanged(); setG("lut_id", id); }} />
+            {m && (m.kind === "video" || m.kind === "image") && <ExactFrame mediaId={m.id} grade={g} t={clip.in_point + rel * (p.speed || 1)} />}
           </Section>
           {visual && <Section title="Transition to next clip">
             {transition ? (
@@ -279,7 +277,7 @@ function SequencePanel({ doc, onChange }: { doc: Doc; onChange: (d: Doc) => void
       </Section>
       <div className="space-y-2 p-3 text-[11px] text-ink-400">
         <p>Select a clip to edit trim, speed, transform, mask, colour, audio, effects and keyframes. Click a track header for track settings.</p>
-        <p>Shortcuts: Space play · S split · Del delete (⇧ ripple) · ⌘C/⌘V copy/paste · ⌘D duplicate · ⌘L link/unlink · N snapping · ⌘Z/⇧⌘Z undo/redo · ⌘S save · ←/→ frame step</p>
+        <p>Shortcuts (Premiere-style): V select · C razor · ⌘K cut · ⇧⌘K cut all · ⌘L link/unlink · ⌥⌫ ripple delete · S snapping · Space play · ⌘Z undo. Press ? for all.</p>
       </div>
     </div>
   );
@@ -328,3 +326,78 @@ function TrackPanel({ doc, track, onChange, onSelectTrack }: { doc: Doc; track: 
   );
 }
 
+
+
+/** Choose a LUT, or upload a .cube. Each LUT says which footage it's made for, so a camera LUT
+ *  (e.g. S-Log3 → Rec.709) replaces the built-in conversion instead of being applied twice. */
+function LutPicker({ profile, luts, compatible, value, onPick, onUploaded }: {
+  profile: string; luts: any[]; compatible: any[]; value: string | null; onPick: (id: string | null) => void; onUploaded: (id: string) => void;
+}) {
+  const [expects, setExpects] = useState(profile === "unknown" ? "rec709" : profile);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => setExpects(profile === "unknown" ? "rec709" : profile), [profile]);
+  async function upload(f: File) {
+    setBusy(true); setErr(null);
+    try {
+      if (!/\.cube$/i.test(f.name)) throw new Error("Choose a .cube LUT file.");
+      const m = await uploadFile(f, null, () => {});
+      if (m?.kind !== "lut") throw new Error("That file isn't a valid .cube LUT.");
+      const b = await api("/brand", { method: "POST", json: { kind: "lut", name: f.name.replace(/\.cube$/i, ""), media_file_id: m.id, value: { input_profile: expects } } });
+      onUploaded(b.id);
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  const other = luts.filter((l) => !compatible.includes(l));
+  return (
+    <div className="space-y-1.5">
+      <Label hint={`for ${PROFILE_LABEL[profile] || profile} footage`}>LUT</Label>
+      <Select value={value || ""} onChange={(e) => onPick(e.target.value || null)}>
+        <option value="">None</option>
+        {compatible.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+        {other.length > 0 && <optgroup label="Made for other footage">{other.map((l) => <option key={l.id} value={l.id} disabled>{l.name} ({PROFILE_LABEL[l.value?.input_profile] || l.value?.input_profile})</option>)}</optgroup>}
+      </Select>
+      <div className="rounded-lg border border-dashed border-ink-600 p-2 text-[11px]">
+        <div className="mb-1.5 flex items-center gap-1.5 text-ink-300">Upload LUT made for
+          <select className="rounded bg-ink-800 px-1 py-0.5 text-[11px]" value={expects} onChange={(e) => setExpects(e.target.value)} aria-label="LUT input">
+            {Object.entries(PROFILE_LABEL).filter(([k]) => k !== "unknown").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select></div>
+        <label className={`flex cursor-pointer items-center justify-center gap-1.5 rounded bg-ink-800 px-2 py-1.5 hover:bg-ink-700 ${busy ? "opacity-60" : ""}`}>
+          <Plus className="h-3.5 w-3.5" /> {busy ? "Uploading…" : "Upload .cube LUT"}
+          <input type="file" accept=".cube" className="hidden" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
+        </label>
+        <p className="mt-1 text-ink-400">Camera LUTs (e.g. Sony S-Log3 → Rec.709): choose the log profile. Creative looks: choose Rec.709.</p>
+        {err && <p className="mt-1 text-red-300">{err}</p>}
+      </div>
+    </div>
+  );
+}
+
+/** The live preview can't run 3D LUTs, so this renders one frame through the exact export colour chain. */
+function ExactFrame({ mediaId, grade, t }: { mediaId: string; grade: any; t: number }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const last = useRef<string | null>(null);
+  async function render() {
+    setBusy(true); setErr(null);
+    try {
+      const r = await fetch(`${API_URL}/media/${mediaId}/graded-frame`, {
+        method: "POST", credentials: "include", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ t: Math.max(0, t), grade, height: 540 }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail || `HTTP ${r.status}`);
+      const u = URL.createObjectURL(await r.blob());
+      if (last.current) URL.revokeObjectURL(last.current);
+      last.current = u; setUrl(u);
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  useEffect(() => () => { if (last.current) URL.revokeObjectURL(last.current); }, []);
+  return (
+    <div className="space-y-1.5">
+      <Button size="sm" variant="secondary" className="w-full" loading={busy} onClick={render}>Exact colour preview (with LUT)</Button>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {url && <img src={url} alt="Graded frame exactly as it will export" className="w-full rounded border border-ink-700" />}
+      {url && <p className="text-[10px] text-ink-400">Frame at the playhead, rendered like the export. Click again after changes.</p>}
+      {err && <p className="text-[11px] text-red-300">{err}</p>}
+    </div>
+  );
+}

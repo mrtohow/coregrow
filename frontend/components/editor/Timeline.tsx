@@ -52,12 +52,12 @@ function Waveform({ clip, mediaId, width, height }: { clip: Clip; mediaId: strin
 
 type Props = {
   doc: Doc; media: Record<string, any>; zoom: number; playhead: number; selected: string | null; selectedTrack: string | null;
-  fpsNum: number; snapOn: boolean;
+  fpsNum: number; snapOn: boolean; tool?: "select" | "razor"; onRazor?: (clipId: string, t: number) => void;
   onChange: (d: Doc, commit?: boolean) => void; onSelect: (id: string | null) => void; onSelectTrack: (id: string | null) => void;
   onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null) => void;
 };
 
-export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, fpsNum, snapOn, onChange, onSelect, onSelectTrack, onSeek, onDropMedia }: Props) {
+export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
@@ -187,10 +187,14 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
                   const sp = speedOf(c);
                   return (
                     <div key={c.id} data-lane={t.id}
-                      className={clsx("absolute top-1 bottom-1 cursor-grab overflow-hidden rounded-md border text-[10px] text-white shadow active:cursor-grabbing", COLOR[t.kind],
+                      className={clsx("absolute top-1 bottom-1 overflow-hidden rounded-md border text-[10px] text-white shadow", tool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing", COLOR[t.kind],
                         selected === c.id ? "ring-2 ring-white" : linkedSel.includes(c.id) && "ring-1 ring-white/60", t.locked && "cursor-not-allowed opacity-70")}
                       style={{ left: c.start * zoom, width: w }}
-                      onPointerDown={(e) => !t.locked && onPointerDown(e, c.id, "move", c.start)}
+                      onPointerDown={(e) => {
+                        if (t.locked) return;
+                        if (tool === "razor" && onRazor) { e.stopPropagation(); onRazor(c.id, snapT(timeAt(e.clientX))); return; }
+                        onPointerDown(e, c.id, "move", c.start);
+                      }}
                       title={m?.filename || c.props.text || c.props.label || ""}>
                       {VISUAL_KIND(t.kind) && m?.thumbnail_url && (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -204,7 +208,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
                         <span className="truncate">{c.props.text || c.props.label || m?.filename || "missing media"}</span>
                       </div>
                       {tr && <div className="pointer-events-none absolute right-0 top-0 h-full bg-gradient-to-r from-transparent to-white/40" style={{ width: tr.duration * zoom }} />}
-                      {!t.locked && <>
+                      {!t.locked && tool !== "razor" && <>
                         <div className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onPointerDown(e, c.id, "in", c.start)} />
                         <div className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onPointerDown(e, c.id, "out", c.start)} />
                       </>}

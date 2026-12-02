@@ -343,6 +343,38 @@ def audio_filters(c: ClipDoc, track_volume: float) -> List[str]:
     return chain
 
 
+def colour_chain(g, profile: str, work_dir: str, lut_paths: Dict[str, str],
+                 lut_inputs: Optional[Dict[str, str]] = None) -> List[str]:
+    """Source -> graded picture for one clip, used by the export and by the exact frame preview.
+
+    A LUT declares the input it expects. If it expects the clip's log profile (a camera LUT such as
+    S-Log3 -> Rec.709), it *replaces* Coregrow's built-in log transform instead of being stacked on top of it.
+    Otherwise (a creative look made for Rec.709) it is applied after the transform."""
+    lut_inputs = lut_inputs or {}
+    lut = lut_paths.get(g.lut_id) if g.lut_id else None
+    log_lut = bool(lut and profile in color.LOG_PROFILES and lut_inputs.get(g.lut_id) == profile)
+    chain: List[str] = []
+    if log_lut:
+        chain += ["format=gbrpf32le", f"lut3d=file='{_esc(lut)}':interp=tetrahedral"]
+        if g.exposure or g.temperature or g.tint:
+            gain = 2 ** g.exposure
+            wb = color.kelvin_to_gains(g.temperature, g.tint)
+            chain.append(f"colorchannelmixer=rr={gain * wb[0]:.4f}:gg={gain * wb[1]:.4f}:bb={gain * wb[2]:.4f}")
+    else:
+        if profile in color.LOG_PROFILES:
+            cube = color.cached_cube(work_dir, profile, g.exposure, g.temperature, g.tint)
+            chain += ["scale=in_color_matrix=bt709:in_range=tv:out_range=pc", "format=gbrpf32le",
+                      f"lut3d=file='{_esc(cube)}':interp=tetrahedral"]
+        elif g.exposure or g.temperature or g.tint:
+            gain = 2 ** g.exposure
+            wb = color.kelvin_to_gains(g.temperature, g.tint)
+            chain += ["format=gbrpf32le",
+                      f"colorchannelmixer=rr={gain * wb[0]:.4f}:gg={gain * wb[1]:.4f}:bb={gain * wb[2]:.4f}"]
+        if lut:
+            chain.append(f"lut3d=file='{_esc(lut)}':interp=tetrahedral")
+    return chain + color.grade_filters(g.model_dump())
+
+
 def _adjustment_filters(c: ClipDoc, work_dir: str, lut_paths: Dict[str, str]) -> List[str]:
     """Filters an adjustment-layer clip applies to everything below it (time-limited by `enable`)."""
     g = c.props.grade
@@ -364,7 +396,8 @@ def _adjustment_filters(c: ClipDoc, work_dir: str, lut_paths: Dict[str, str]) ->
 
 def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any], out_path: str, work_dir: str,
                   lut_paths: Optional[Dict[str, str]] = None, encoder: Optional[str] = None,
-                  hwaccel: Optional[str] = None, threads: int = 0) -> List[str]:
+                  hwaccel: Optional[str] = None, threads: int = 0,
+                  lut_inputs: Optional[Dict[str, str]] = None) -> List[str]:
     s = get_settings()
     lut_paths = lut_paths or {}
     W, H, fps = plan["width"], plan["height"], plan["fps"]
@@ -453,19 +486,7 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
             speed = 1.0 if is_image else c.props.speed
             chain = [f"[{idx}:v:0]setpts=(PTS-STARTPTS)/{speed:.6f}", f"fps={fps}"]
             profile = c.props.grade.input_profile or m.get("color_profile") or "unknown"
-            g = c.props.grade
-            if profile in color.LOG_PROFILES:
-                cube = color.cached_cube(work_dir, profile, g.exposure, g.temperature, g.tint)
-                chain += ["scale=in_color_matrix=bt709:in_range=tv:out_range=pc", "format=gbrpf32le",
-                          f"lut3d=file='{_esc(cube)}':interp=tetrahedral"]
-            elif g.exposure or g.temperature or g.tint:
-                gain = 2 ** g.exposure
-                wb = color.kelvin_to_gains(g.temperature, g.tint)
-                chain += ["format=gbrpf32le",
-                          f"colorchannelmixer=rr={gain * wb[0]:.4f}:gg={gain * wb[1]:.4f}:bb={gain * wb[2]:.4f}"]
-            if g.lut_id and g.lut_id in lut_paths:
-                chain.append(f"lut3d=file='{_esc(lut_paths[g.lut_id])}':interp=tetrahedral")
-            chain += color.grade_filters(g.model_dump())
+            chain += colour_chain(c.props.grade, profile, work_dir, lut_paths, lut_inputs)
             for eff in c.effects:
                 if eff.enabled:
                     f = _effect_filter(eff, work_dir, lut_paths)

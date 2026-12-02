@@ -4,7 +4,7 @@
 export type Keyframe = { t: number; v: number };
 export type Grade = {
   input_profile?: string | null; exposure: number; temperature: number; tint: number; contrast: number;
-  saturation: number; highlights: number; shadows: number; skin_tone: number; lut_id?: string | null;
+  saturation: number; highlights: number; shadows: number; skin_tone: number; gamma: number; lut_id?: string | null;
 };
 export type Mask = { shape: "rectangle" | "ellipse"; x: number; y: number; w: number; h: number; feather: number; invert: boolean };
 export type ClipProps = {
@@ -53,7 +53,7 @@ export function defaultProps(): ClipProps {
   return {
     opacity: 1, volume: 1, fade_in: 0, fade_out: 0, gain_db: 0, eq: { low: 0, mid: 0, high: 0 }, noise_reduction: 0, speed: 1, mask: null,
     transform: { x: 0, y: 0, scale: 1, fit: "fit" },
-    grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, input_profile: null, lut_id: null },
+    grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, gamma: 1, input_profile: null, lut_id: null },
     keyframes: {}, text: null, style: { font: "Inter", size: 64, color: "#FFFFFF", box: false, box_color: "#000000AA", position: "lower_third" }, label: null,
   };
 }
@@ -502,7 +502,7 @@ export function normalise(d: Doc): Doc {
     ...d,
     tracks: d.tracks.map((t) => ({
       hidden: false, solo: false, group: null, role: "", duck: false, duck_amount_db: 12, ...t,
-      clips: t.clips.map((c) => ({ link: null, ...c, props: { ...defaultProps(), ...c.props } })),
+      clips: t.clips.map((c) => ({ link: null, ...c, props: { ...defaultProps(), ...c.props, grade: { ...defaultProps().grade, ...(c.props?.grade || {}) } } })),
     })),
   };
 }
@@ -537,4 +537,33 @@ export function setOrientation(d: Doc, o: Orientation): Doc {
 export function fillEnlargement(d: Doc, m: { width?: number | null; height?: number | null }): number {
   if (!m.width || !m.height) return 1;
   return Math.max(d.timeline.width / m.width, d.timeline.height / m.height);
+}
+
+// ---------------------------------------------------------------- Premiere-style edits
+/** ⇧⌘K "Add edit to all tracks": cut every unlocked track at `t`. */
+export function splitAllAt(d: Doc, t: number): Doc {
+  let out = d;
+  for (let guard = 0; guard < 500; guard++) {
+    const hit = out.tracks.filter((tr) => !tr.locked).flatMap((tr) => tr.clips)
+      .find((c) => c.start + 1e-3 < t && t < end(c) - 1e-3);
+    if (!hit) break;
+    out = splitClip(out, hit.id, t);
+  }
+  return out;
+}
+
+/** Clips of the same original on other tracks that could be linked to `clipId` (picture ↔ sound).
+ *  Same start first; otherwise any overlapping clip, with the sync offset in seconds. */
+export function linkCandidates(d: Doc, clipId: string): { ids: string[]; offset: number } {
+  const f = findClip(d, clipId);
+  if (!f || !f.clip.media_id) return { ids: [], offset: 0 };
+  const others = d.tracks.filter((t) => t.id !== f.track.id).flatMap((t) => t.clips)
+    .filter((c) => c.media_id === f.clip.media_id && !c.link);
+  const same = others.filter((c) => Math.abs(c.start - f.clip.start) < 1e-3);
+  if (same.length) return { ids: same.map((c) => c.id), offset: 0 };
+  const overlap = others.filter((c) => c.start < end(f.clip) && f.clip.start < end(c))
+    .sort((a, b) => Math.abs(a.start - f.clip.start) - Math.abs(b.start - f.clip.start));
+  if (!overlap.length) return { ids: [], offset: 0 };
+  const c = overlap[0];
+  return { ids: [c.id], offset: (c.start - c.in_point) - (f.clip.start - f.clip.in_point) };
 }

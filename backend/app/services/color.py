@@ -166,8 +166,11 @@ def grade_filters(grade: Dict[str, float]) -> List[str]:
     highlights = float(grade.get("highlights", 0))  # -100..100
     shadows = float(grade.get("shadows", 0))        # -100..100
     skin = float(grade.get("skin_tone", 0))         # -100..100 (warms/cools the orange vector)
+    gamma = float(grade.get("gamma", 1.0) or 1.0)    # 0.2..5
     if contrast or saturation:
         f.append(f"eq=contrast={1 + contrast / 200:.3f}:saturation={1 + saturation / 100:.3f}")
+    if abs(gamma - 1.0) > 1e-3:
+        f.append(f"eq=gamma={gamma:.3f}")
     if highlights or shadows:
         sh = 0.25 + shadows / 400.0
         hi = 0.75 + highlights / 400.0

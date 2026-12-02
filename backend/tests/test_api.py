@@ -379,3 +379,43 @@ def test_app_keys_saved_to_env_file_and_applied(tmp_path, monkeypatch, auth):
     finally:
         appkeys.save({"google_client_id": "", "google_client_secret": ""})
     assert get_settings().google_client_id is None or get_settings().google_client_id == ""
+
+
+def test_gamma_and_log_lut_replaces_builtin_transform():
+    from app.services import color, render
+    from app.services.cgproj import Grade
+    assert "eq=gamma=1.400" in color.grade_filters({"gamma": 1.4})
+    assert not any("gamma" in f for f in color.grade_filters({"gamma": 1.0}))
+    g = Grade(lut_id="L", gamma=0.8)
+    # camera LUT made for S-Log3: replaces Coregrow's own log transform (never applied twice)
+    chain = render.colour_chain(g, "slog3_sgamut3cine", "/tmp", {"L": "/luts/sony.cube"}, {"L": "slog3_sgamut3cine"})
+    luts = [f for f in chain if f.startswith("lut3d")]
+    assert len(luts) == 1 and "sony.cube" in luts[0] and any("gamma=0.800" in f for f in chain)
+    # creative look made for Rec.709 on S-Log3 footage: built-in transform first, then the look
+    chain = render.colour_chain(g, "slog3_sgamut3cine", "/tmp/cg-test-work", {"L": "/luts/look.cube"}, {"L": "rec709"})
+    luts = [f for f in chain if f.startswith("lut3d")]
+    assert len(luts) == 2 and "look.cube" in luts[1]
+
+
+@needs_ffmpeg
+def test_lut_upload_and_exact_graded_frame(auth, tmp_path):
+    clip = upload(auth, make_clip(tmp_path / "shot.mp4", size="640x360", seconds=1))
+    clip = auth.get(f"{API}/media/{clip['id']}").json()
+    assert clip["status"] == "ready", clip.get("error")
+    # an inverting creative LUT, as a user would upload it
+    n = 3
+    rows = [f"{1 - r / (n - 1):.6f} {1 - g / (n - 1):.6f} {1 - b / (n - 1):.6f}"
+            for b in range(n) for g in range(n) for r in range(n)]
+    (tmp_path / "Invert Look.cube").write_text(f'TITLE "invert"\nLUT_3D_SIZE {n}\n' + "\n".join(rows) + "\n")
+    lut_media = upload(auth, tmp_path / "Invert Look.cube")
+    assert lut_media["kind"] == "lut"
+    lut = auth.post("/api/v1/brand", json={"kind": "lut", "name": "Invert Look", "media_file_id": lut_media["id"],
+                                           "value": {"input_profile": "rec709"}}).json()
+    plain = auth.post(f"/api/v1/media/{clip['id']}/graded-frame", json={"t": 0.5, "grade": {}, "height": 180})
+    graded = auth.post(f"/api/v1/media/{clip['id']}/graded-frame",
+                       json={"t": 0.5, "grade": {"lut_id": lut["id"], "gamma": 1.3}, "height": 180})
+    for r in (plain, graded):
+        assert r.status_code == 200, r.text
+        assert r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    assert plain.content != graded.content
+    assert auth.post(f"/api/v1/media/{clip['id']}/graded-frame", json={"grade": {"lut_id": "nope"}}).status_code == 404
