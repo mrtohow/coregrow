@@ -66,7 +66,7 @@ function DeleteProject({ project, owner, onClose, onDeleted }: { project: { id: 
   const [err, setErr] = useState<string | null>(null);
   const d = pv.data;
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label={`Delete ${project.name}`}
+    <div className="fixed inset-0 z-[300] grid place-items-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label={`Delete ${project.name}`}
       onKeyDown={(e) => { if (e.key === "Escape") onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="w-full max-w-md rounded-xl border border-ink-700 bg-ink-850 p-5 shadow-xl">
         <h2 className="text-base font-semibold">Delete “{project.name}”?</h2>

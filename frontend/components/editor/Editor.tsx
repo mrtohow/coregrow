@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
 import {
   addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
-  duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, splitClip, unlink,
+  duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink,
 } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
@@ -296,9 +296,9 @@ export function Editor({ projectId }: { projectId: string }) {
   return (
     <div className="flex h-[calc(100vh-3.5rem)] flex-col">
       {/* toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-ink-700 bg-ink-900 px-3 py-2">
+      <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-ink-700 bg-ink-900 px-3 py-1.5">
         <Link href="/video" className="rounded p-1.5 hover:bg-ink-700" aria-label="Back to projects"><ArrowLeft className="h-4 w-4" /></Link>
-        <span className="mr-2 max-w-[200px] truncate text-sm font-semibold">{project.data.name}</span>
+        <span className="mr-1 max-w-[140px] shrink-0 truncate text-sm font-semibold" title={project.data.name}>{project.data.name}</span>
         <Select className="h-8 !w-auto py-0 text-xs" value={timelineId || ""} aria-label="Timeline" onChange={(e) => {
           if (dirty && !confirm("Discard unsaved changes?")) return;
           setTimelineId(e.target.value);
@@ -325,16 +325,16 @@ export function Editor({ projectId }: { projectId: string }) {
         </Select>
         <Select className="h-8 !w-auto py-0 text-xs" value={audioMode} aria-label="Embedded audio" title="What happens to a video's own audio when you add it"
           onChange={(e) => setAudioMode(e.target.value as AudioMode)}>
-          <option value="linked">Video audio: attached</option><option value="separate">Video audio: separate clip</option><option value="video_only">Video audio: leave out</option>
+          <option value="linked">Audio: attached</option><option value="separate">Audio: separate</option><option value="video_only">Audio: leave out</option>
         </Select>
         {doc && <OrientationSwitch doc={doc} media={media} onChange={change} />}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <span className={`flex items-center gap-1 text-[11px] ${conflict ? "text-red-300" : dirty ? "text-amber-300" : "text-ink-400"}`} title={`Autosave every ${autosaveSeconds}s`} aria-live="polite">
-            <Clock className="h-3 w-3" />{status}
+            <Clock className="h-3 w-3" /><span className="hidden xl:inline">{status}</span>
           </span>
           <Button size="sm" variant="ghost" onClick={() => setShowVersions(true)} title="Version history" disabled={!timelineId}><History className="h-4 w-4" /></Button>
-          <a className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" href={timelineId ? `${API_URL}/timelines/${timelineId}/cgproj` : "#"} title="Download .cgproj (backup)"><Download className="h-3.5 w-3.5" /> .cgproj</a>
-          <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" title="Import a timeline: Premiere Pro or DaVinci Resolve (FCP 7 XML, FCPXML, EDL) or a .cgproj backup"><FileUp className="h-3.5 w-3.5" /> Import
+          <a className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" href={timelineId ? `${API_URL}/timelines/${timelineId}/cgproj` : "#"} title="Download .cgproj (backup)"><Download className="h-3.5 w-3.5" /><span className="hidden 2xl:inline"> .cgproj</span></a>
+          <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" title="Import a timeline: Premiere Pro or DaVinci Resolve (FCP 7 XML, FCPXML, EDL) or a .cgproj backup"><FileUp className="h-3.5 w-3.5" /><span className="hidden xl:inline"> Import</span>
             <input type="file" accept={IMPORT_ACCEPT} className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importCg(f); }} /></label>
           <Button size="sm" variant="secondary" loading={saving} disabled={!dirty || conflict} onClick={() => save().catch(() => {})}><Save className="h-3.5 w-3.5" /> Save</Button>
           <Button size="sm" disabled={!doc || !docDuration(doc)} onClick={() => goPage("deliver")} title="Deliver page (⇧8)"><Upload className="h-3.5 w-3.5" /> Export</Button>
@@ -455,7 +455,7 @@ function VersionsPanel({ timelineId, dirty, onClose, onRestored }: { timelineId:
   const [err, setErr] = useState<string | null>(null);
   const label: Record<string, string> = { manual: "Saved", autosave: "Autosave", restore: "Restored", import: "Imported", create: "Created" };
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/50" onClick={onClose}>
+    <div className="fixed inset-0 z-[300] flex justify-end bg-black/50" onClick={onClose}>
       <div role="dialog" aria-label="Version history" className="h-full w-full max-w-sm overflow-y-auto border-l border-ink-700 bg-ink-900 p-4" onClick={(e) => e.stopPropagation()}>
         <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">Version history</h2><button aria-label="Close" onClick={onClose}><X className="h-4 w-4" /></button></div>
         <p className="mb-3 text-[11px] text-ink-400">Every save and autosave keeps a snapshot on the server. Restoring creates a new version, so nothing is lost. Download a .cgproj for an offline backup.</p>
@@ -542,8 +542,15 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
   let enlarge = 1;
   for (const t of doc.tracks) if (t.kind === "video") for (const c of t.clips) {
     const m = c.media_id ? media[c.media_id] : null;
-    if (m && c.props.transform.fit !== "fit") enlarge = Math.max(enlarge, fillEnlargement(doc, m) * c.props.transform.scale);
+    if (!m?.width || !m?.height) continue;
+    const k = c.props.transform.fit === "fit" ? Math.min(doc.timeline.width / m.width, doc.timeline.height / m.height) : fillEnlargement(doc, m);
+    enlarge = Math.max(enlarge, k * c.props.transform.scale);
   }
+  // the first video on the timeline: "Match footage" sets the sequence to its size and frame rate
+  const firstClip = doc.tracks.filter((t) => t.kind === "video").flatMap((t) => t.clips).filter((c) => c.media_id && media[c.media_id]?.width)
+    .sort((a, b) => a.start - b.start)[0];
+  const first = firstClip ? media[firstClip.media_id!] : null;
+  const matches = first && first.width === doc.timeline.width && first.height === doc.timeline.height && (!first.fps || first.fps === doc.timeline.fps);
   return (
     <div className="flex items-center gap-2">
       <div role="radiogroup" aria-label="Video shape" className="flex h-8 items-center rounded-lg border border-ink-700 bg-ink-850 p-0.5">
@@ -555,11 +562,18 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
           </button>
         ))}
       </div>
-      <span className="text-[11px] text-ink-400">{doc.timeline.width}×{doc.timeline.height}</span>
+      <span className="hidden text-[11px] text-ink-400 2xl:inline">{doc.timeline.width}×{doc.timeline.height}</span>
       {enlarge > 1.05 && (
-        <span className="text-[11px] text-amber-300" title="Fill crops the sides and enlarges the picture. Move a clip's X position in the Inspector to choose what stays in frame. The export will say UPSCALED.">
-          footage enlarged {enlarge.toFixed(1)}× to fill
+        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300" title="The sequence is bigger than your footage, so the picture is enlarged (softer). The export will say UPSCALED.">
+          {enlarge.toFixed(1)}× enlarged
         </span>
+      )}
+      {first && !matches && (
+        <button className="rounded border border-ink-600 px-1.5 py-0.5 text-[11px] text-ink-100 hover:border-brand-400"
+          title={`Set the sequence to ${first.width}×${first.height}${first.fps ? ` · ${first.fps} fps` : ""} from ${first.filename}: the picture fits exactly, no enlarging, no black border`}
+          onClick={() => { const d = setSequenceSize(doc, first.width, first.height); onChange(first.fps ? { ...d, timeline: { ...d.timeline, fps: first.fps } } : d); }}>
+          Match footage
+        </button>
       )}
     </div>
   );

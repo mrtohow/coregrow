@@ -195,10 +195,12 @@ def confirm_colour(media_id: str, body: ColourIn, request: Request, db: Session 
     if body.color_profile not in color.PROFILES or body.color_profile == "unknown":
         raise HTTPException(400, f"Choose one of: {', '.join(k for k in color.PROFILES if k != 'unknown')}")
     m = get_owned(db, MediaFile, media_id, user.id)
+    # the preview proxy only differs between log and normal footage: don't rebuild it when that doesn't change
+    rebuild = (m.color_profile in color.LOG_PROFILES) != (body.color_profile in color.LOG_PROFILES) or not m.proxy_key
     m.color_profile, m.color_profile_source = body.color_profile, "owner"
     audit(db, request, user.id, "media.color_profile_confirmed", "media_file", m.id, profile=body.color_profile)
     db.commit()
-    if m.kind == "video":
+    if m.kind == "video" and rebuild:
         enqueue("analyse", m.id)  # rebuild proxy/analysis with the correct transform
     return media_out(m)
 

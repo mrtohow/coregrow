@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { api, useApi } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { Loading } from "./ui";
@@ -39,19 +39,29 @@ export function Logo({ className = "h-7 w-7" }: { className?: string }) {
 function Notifications() {
   const [open, setOpen] = useState(false);
   const { data, reload } = useApi<{ unread: number; items: any[] }>("/notifications", { poll: 20000 });
+  const root = useRef<HTMLDivElement>(null);
+  // close when clicking anywhere else or pressing Esc
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", down);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("pointerdown", down); document.removeEventListener("keydown", key); };
+  }, [open]);
   return (
-    <div className="relative">
+    <div ref={root} className="relative">
       <button aria-label="Notifications" className="relative rounded-lg p-2 text-ink-200 hover:bg-ink-700" onClick={() => setOpen(!open)}>
         <Bell className="h-5 w-5" />
         {!!data?.unread && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-brand-500" />}
       </button>
       {open && (
-        <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-ink-600 bg-ink-850 shadow-2xl animate-fade-in">
+        <div className="absolute right-0 z-[300] mt-2 w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-ink-600 bg-ink-850 shadow-2xl shadow-black/60 animate-fade-in">
           <div className="flex items-center justify-between border-b border-ink-700 px-4 py-2.5">
             <span className="text-sm font-semibold">Notifications</span>
             <button className="text-xs text-brand-300" onClick={async () => { await api("/notifications/read-all", { method: "POST" }); reload(); }}>Mark all read</button>
           </div>
-          <ul className="max-h-96 overflow-y-auto">
+          <ul className="max-h-[70vh] overflow-y-auto">
             {!data?.items.length && <li className="px-4 py-6 text-center text-xs text-ink-300">You’re all caught up.</li>}
             {data?.items.map((n) => (
               <li key={n.id} className={clsx("border-b border-ink-700/60 px-4 py-3 text-xs", !n.read_at && "bg-ink-800")}>
@@ -60,7 +70,7 @@ function Notifications() {
                   {n.link?.startsWith("/") ? <Link href={n.link} className="font-medium text-ink-50 hover:underline" onClick={() => setOpen(false)}>{n.title}</Link>
                     : <span className="font-medium text-ink-50">{n.title}</span>}
                 </div>
-                {n.body && <p className="mt-1 line-clamp-3 text-ink-300">{n.body}</p>}
+                {n.body && <p className="mt-1 line-clamp-3 break-words text-ink-300" title={n.body}>{n.body}</p>}
                 <p className="mt-1 text-ink-400">{ago(n.created_at)}</p>
               </li>
             ))}
@@ -127,13 +137,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="flex h-screen overflow-hidden">
         <aside className="hidden w-60 shrink-0 border-r border-ink-700 lg:block">{sidebar}</aside>
         {mobile && (
-          <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 z-[260] flex lg:hidden">
             <div className="w-64 border-r border-ink-700">{sidebar}</div>
             <button aria-label="Close menu" className="flex-1 bg-black/60" onClick={() => setMobile(false)} />
           </div>
         )}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-ink-700 bg-ink-900/80 px-4 backdrop-blur">
+          <header className="relative z-[250] flex h-14 shrink-0 items-center justify-between gap-3 border-b border-ink-700 bg-ink-900 px-4">
             <div className="flex items-center gap-2">
               <button aria-label="Open menu" className="rounded-lg p-2 hover:bg-ink-700 lg:hidden" onClick={() => setMobile(true)}><Menu className="h-5 w-5" /></button>
               <span className="text-xs text-ink-300">{me.profile?.company || "Coregrow"} · <span className="capitalize">{me.user.role}</span></span>

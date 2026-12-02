@@ -4,6 +4,7 @@ import mimetypes
 import re
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -101,7 +102,9 @@ def make_proxy_and_thumb(m: MediaFile, src: str, proxy_height: int = 720, use_gp
     Uses the verified local hardware encoder/decoder when available, else software."""
     from app.services import hardware
     s = get_settings()
-    work = Path(s.work_dir) / "proxy" / m.id
+    # a folder of its own per run: a re-analysis started while one is running (e.g. confirming the colour
+    # profile right after upload) must not delete the files the other run is still writing
+    work = Path(s.work_dir) / "proxy" / m.id / uuid.uuid4().hex
     work.mkdir(parents=True, exist_ok=True)
     vf = []
     if m.color_profile in color.LOG_PROFILES:  # show a correct Rec.709 view of log footage
@@ -135,6 +138,10 @@ def make_proxy_and_thumb(m: MediaFile, src: str, proxy_height: int = 720, use_gp
     m.analysis = {**(m.analysis or {}), "proxy": {"height": height, "encoder": used,
                                                    "original": f"{m.width}x{m.height}"}}
     shutil.rmtree(work, ignore_errors=True)
+    try:
+        work.parent.rmdir()  # only when no other run is using it
+    except OSError:
+        pass
 
 
 WAVEFORM_RATE = 50  # peaks per second
@@ -154,7 +161,7 @@ def make_waveform(m: MediaFile, src: str) -> None:
     peaks = [min(255, max((abs(x) for x in samples[i:i + step]), default=0) * 255 // 32767)
              for i in range(0, len(samples), step)]
     key = f"proxies/{m.owner_id}/{m.id}/waveform.json"
-    work = Path(get_settings().work_dir) / "wave" / m.id
+    work = Path(get_settings().work_dir) / "wave" / m.id / uuid.uuid4().hex
     work.mkdir(parents=True, exist_ok=True)
     f = work / "waveform.json"
     f.write_text(json.dumps({"rate": WAVEFORM_RATE, "peaks": peaks}, separators=(",", ":")))

@@ -192,7 +192,7 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
   const adjFilter = bypassGrade ? "" : adjust.map(gradeFilter).filter(Boolean).join(" ");
 
   return (
-    <div ref={box} className={`group flex items-center justify-center overflow-hidden ${full ? "bg-black" : "bg-ink-950"} ${pseudo ? "fixed inset-0 z-[100] h-screen w-screen" : "relative h-full w-full"} ${full && !chrome ? "cursor-none" : ""}`}
+    <div ref={box} className={`group flex items-center justify-center overflow-hidden ${full ? "bg-black" : "bg-ink-950"} ${pseudo ? "fixed inset-0 z-[400] h-screen w-screen" : "relative h-full w-full"} ${full && !chrome ? "cursor-none" : ""}`}
       onDoubleClick={toggleFull} onMouseMove={full ? wake : undefined}>
       {!full && (
         <button onClick={toggleFull} onDoubleClick={(e) => e.stopPropagation()} title="Full screen (⌘F, or double-click the picture)" aria-label="Full screen viewer"

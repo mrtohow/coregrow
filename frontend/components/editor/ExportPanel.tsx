@@ -41,7 +41,7 @@ export function ExportPanel({ doc, timelineId, projectId, dirty, onClose, onSave
   }
 
   return (
-    <div className={embedded ? "h-full" : "fixed inset-0 z-50 flex justify-end bg-black/50"} role={embedded ? "region" : "dialog"} aria-label="Export">
+    <div className={embedded ? "h-full" : "fixed inset-0 z-[300] flex justify-end bg-black/50"} role={embedded ? "region" : "dialog"} aria-label="Export">
       <div className={`h-full w-full overflow-y-auto bg-ink-900 p-5 ${embedded ? "" : "max-w-lg border-l border-ink-700 animate-fade-in"}`}>
         <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">{embedded ? "Deliver" : "Export"}</h2>{!embedded && <button aria-label="Close" onClick={onClose}><X className="h-5 w-5" /></button>}</div>
         <div className="grid grid-cols-2 gap-3">

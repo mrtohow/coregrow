@@ -9,3 +9,5 @@ body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
 * { scrollbar-width: thin; scrollbar-color: #263142 transparent; }
 input[type="range"] { accent-color: #1688FF; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
