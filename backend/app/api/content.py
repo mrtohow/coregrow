@@ -301,6 +301,16 @@ def connect(platform: str, user: User = Depends(require_role("owner"))):
 def callback(platform: str, request: Request, code: str = Query(None), state: str = Query(...), error: Optional[str] = None,
              db: Session = Depends(get_db)):
     front = get_settings().frontend_origins[0]
+    if get_settings().desktop_mode:
+        # the desktop app opens Google sign-in in the normal browser, which has no Coregrow session:
+        # show a plain "done" page there; the app's Settings page refreshes when you switch back to it
+        def RedirectResponse(url: str):  # noqa: N802
+            from fastapi.responses import HTMLResponse
+            ok = "connected=" in url
+            text = (f"{platform.title()} is connected." if ok else f"Couldn't connect {platform.title()}. Coregrow AI shows the reason under notifications.")
+            return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>Coregrow AI</title><body style=\"font:16px system-ui;"
+                                f"background:#0b0f17;color:#e3e7ed;display:grid;place-items:center;height:100vh;margin:0\">"
+                                f"<div style=\"text-align:center\"><h2>{text}</h2><p>You can close this tab and go back to Coregrow AI.</p></div>")
     try:
         st = jwt.decode(state, get_settings().secret_key, algorithms=["HS256"])
     except jwt.PyJWTError:

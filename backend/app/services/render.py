@@ -230,7 +230,8 @@ def color_grade_zero() -> Dict[str, Any]:
 # --------------------------------------------------------------------------- filter graph
 def _esc(path: str) -> str:
     """Escape a path for use inside an FFmpeg filter argument."""
-    return path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
+    from app.services.ffesc import filter_path
+    return filter_path(path)
 
 
 def _kf_expr(kfs: List[Dict[str, float]], var: str = "t", default: float = 0.0) -> str:

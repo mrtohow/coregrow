@@ -1,0 +1,93 @@
+"""Desktop app only: the owner pastes API keys in Settings instead of editing the .env file by hand.
+
+Keys are written to <data folder>/.env (readable by this user only), applied to the running server at once,
+and never sent back to the browser: the UI only sees whether a key is set and its last 4 characters.
+"""
+import os
+import re
+from pathlib import Path
+from typing import Dict, Optional
+
+from app.config import get_settings
+
+FIELDS = {  # API field -> .env variable, accepted format
+    "openai_api_key": ("OPENAI_API_KEY", re.compile(r"^sk-[A-Za-z0-9_\-]{20,300}$")),
+    "google_client_id": ("GOOGLE_CLIENT_ID", re.compile(r"^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$")),
+    "google_client_secret": ("GOOGLE_CLIENT_SECRET", re.compile(r"^[A-Za-z0-9_\-]{10,200}$")),
+}
+
+
+def env_file() -> Path:
+    data = os.environ.get("COREGROW_DATA_DIR")
+    return (Path(data).expanduser() if data else Path.cwd()) / ".env"
+
+
+def editable() -> bool:
+    return bool(get_settings().desktop_mode)
+
+
+def _hint(v: Optional[str]) -> Optional[str]:
+    return f"…{v[-4:]}" if v else None
+
+
+def status() -> Dict:
+    s = get_settings()
+    return {"editable": editable(),
+            "openai": {"set": bool(s.openai_api_key), "hint": _hint(s.openai_api_key), "model": s.openai_model},
+            "google": {"client_id_set": bool(s.google_client_id), "client_secret_set": bool(s.google_client_secret),
+                       "client_id_hint": _hint(s.google_client_id),
+                       "redirect_uri": f"{s.public_api_url}{s.api_prefix}/social/youtube/callback"}}
+
+
+def validate(field: str, value: str) -> str:
+    value = (value or "").strip().strip('"').strip("'")
+    if value and not FIELDS[field][1].match(value):
+        raise ValueError({"openai_api_key": "That doesn't look like an OpenAI key (it starts with sk-).",
+                          "google_client_id": "That doesn't look like a Google OAuth client ID (…apps.googleusercontent.com).",
+                          "google_client_secret": "That doesn't look like a Google client secret."}[field])
+    return value
+
+
+def save(values: Dict[str, str]) -> None:
+    """Write/replace the given variables in the .env file and apply them to this process."""
+    f = env_file()
+    lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    for field, value in values.items():
+        var = FIELDS[field][0]
+        new = f"{var}={value}"
+        for i, line in enumerate(lines):
+            if re.match(rf"^\s*{var}\s*=", line):
+                lines[i] = new
+                break
+        else:
+            lines.append(new)
+        if value:
+            os.environ[var] = value
+        else:
+            os.environ.pop(var, None)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    tmp.replace(f)
+    get_settings.cache_clear()
+    from app.agents import llm
+    llm.reset_client()
+
+
+def test_openai(key: str) -> Optional[str]:
+    """None when OpenAI accepts the key, otherwise a short reason."""
+    import httpx
+    try:
+        r = httpx.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+    except httpx.HTTPError as exc:
+        return f"Couldn't reach OpenAI ({type(exc).__name__}). Check your internet connection."
+    if r.status_code == 200:
+        return None
+    if r.status_code == 401:
+        return "OpenAI rejected this key. Copy it again from platform.openai.com/api-keys."
+    if r.status_code == 429:
+        return "OpenAI says this account has no credit or hit a limit. Add credit under Billing."
+    return f"OpenAI answered {r.status_code}."

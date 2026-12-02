@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.config import get_settings
 from app.services.cgproj import (CgProj, ClipDoc, ClipProps, ExportSettings, TimelineDoc, TrackDoc,
                                  Transform, TransitionDoc)
+from app.services.ffesc import filter_path
 
 
 def detect_beats(path: str) -> Dict[str, Any]:
@@ -24,7 +25,7 @@ def detect_beats(path: str) -> Dict[str, Any]:
         meta = Path(td) / "rms.txt"
         af = (f"aresample=22050,pan=mono|c0=0.5*c0+0.5*c1,highpass=f=60,lowpass=f=4000,"
               f"astats=metadata=1:reset=1:length={hop},"
-              f"ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file='{meta.as_posix()}'")
+              f"ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file='{filter_path(meta)}'")
         r = subprocess.run([s.ffmpeg_path, "-hide_banner", "-nostats", "-i", path, "-vn", "-af", af, "-f", "null", "-"],
                            capture_output=True, text=True, timeout=1800)
         if r.returncode != 0 or not meta.exists():

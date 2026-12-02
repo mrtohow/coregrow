@@ -1,7 +1,7 @@
 "use client";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useMe } from "@/components/AppShell";
 import { Badge, Button, Card, ErrorBox, Input, Label, PageHeader, StatusBadge } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
@@ -19,6 +19,13 @@ function SettingsInner() {
   const [pw, setPw] = useState({ current_password: "", new_password: "" });
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // back from connecting an account in the browser: refresh the list
+  useEffect(() => {
+    const f = () => { accounts.reload(); sys.reload(); };
+    window.addEventListener("focus", f);
+    return () => window.removeEventListener("focus", f);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <>
@@ -44,6 +51,7 @@ function SettingsInner() {
         </Card>
         <SecurityCard owner={me?.user.role === "owner"} />
         {(msg || err) && <div className="lg:col-span-2">{msg && <p className="text-sm text-emerald-300">{msg}</p>}<ErrorBox error={err} /></div>}
+        {me?.user.role === "owner" && <AppKeysCard onChange={() => { sys.reload(); accounts.reload(); }} />}
         <Card title="Social accounts">
           <ul className="space-y-3 text-sm">
             {sys.data?.social_providers.map((p: any) => {
@@ -70,7 +78,7 @@ function SettingsInner() {
           {sys.data && (
             <ul className="space-y-2 text-xs">
               <li className="flex items-center gap-2"><Ok ok={sys.data.ffmpeg} /> FFmpeg: <span className="truncate text-ink-300">{sys.data.ffmpeg || "not found — video features unavailable"}</span></li>
-              <li className="flex items-center gap-2"><Ok ok={sys.data.openai_configured} /> OpenAI: {sys.data.openai_configured ? `configured (${sys.data.openai_model})` : "not configured — set OPENAI_API_KEY"}</li>
+              <li className="flex items-center gap-2"><Ok ok={sys.data.openai_configured} /> OpenAI: {sys.data.openai_configured ? `configured (${sys.data.openai_model})` : "not configured — add your key under AI & connections"}</li>
               <li className="flex items-center gap-2"><Ok ok={sys.data.credentials_encryption} /> Credential encryption key {sys.data.credentials_encryption ? "set" : "missing — social accounts cannot be connected"}</li>
               <li className="flex items-center gap-2"><Ok ok={sys.data.redis !== false} /> Background jobs: {sys.data.background_jobs}{sys.data.redis === false && " (Redis unreachable)"}</li>
               <li className="flex items-center gap-2"><Ok ok /> Storage: {sys.data.storage.backend} · {bytes(sys.data.storage.used_bytes)} of {bytes(sys.data.storage.quota_bytes)}</li>
@@ -87,6 +95,65 @@ function SettingsInner() {
         )}
       </div>
     </>
+  );
+}
+
+function AppKeysCard({ onChange }: { onChange: () => void }) {
+  const st = useApi<any>("/system/app-keys");
+  const [openai, setOpenai] = useState("");
+  const [gid, setGid] = useState("");
+  const [gsecret, setGsecret] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const save = async (key: string, json: Record<string, string>, done: string) => {
+    setBusy(key); setMsg(null); setErr(null);
+    try { await api("/system/app-keys", { method: "PUT", json }); setMsg(done); setOpenai(""); setGid(""); setGsecret(""); st.reload(); onChange(); }
+    catch (e: any) { setErr(e.message); } finally { setBusy(null); }
+  };
+  const d = st.data;
+  if (!d) return null;
+  if (!d.editable) return (
+    <Card title="AI & connections" className="lg:col-span-2">
+      <p className="text-xs text-ink-300">On the online server, keys are set in <code>server.env</code> on the server (see deploy/hostinger/README.md), then <code>docker compose up -d</code>.</p>
+    </Card>
+  );
+  return (
+    <Card title="AI & connections" className="lg:col-span-2">
+      <div id="ai" className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.openai.set} /> OpenAI {d.openai.set ? <span className="text-xs font-normal text-ink-400">key {d.openai.hint} · {d.openai.model}</span> : <span className="text-xs font-normal text-ink-400">not set</span>}</div>
+          <ol className="list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
+            <li>Open <a className="text-brand-400 underline" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">platform.openai.com/api-keys</a> → <b>Create new secret key</b> → <b>Copy</b>.</li>
+            <li>Add credit under <a className="text-brand-400 underline" href="https://platform.openai.com/settings/organization/billing" target="_blank" rel="noreferrer">Billing</a> (separate from ChatGPT Plus).</li>
+            <li>Paste it below and click Save. It is checked with OpenAI and stored only on this computer.</li>
+          </ol>
+          <div><Label>{d.openai.set ? "Replace OpenAI API key" : "OpenAI API key"}</Label>
+            <Input type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" value={openai} onChange={(e) => setOpenai(e.target.value)} /></div>
+          <div className="flex gap-2">
+            <Button loading={busy === "openai"} disabled={!openai.trim()} onClick={() => save("openai", { openai_api_key: openai }, "OpenAI key saved and working. AI agents are ready.")}>Save and test</Button>
+            {d.openai.set && <Button variant="ghost" onClick={() => save("openai-rm", { openai_api_key: "" }, "OpenAI key removed.")}>Remove</Button>}
+          </div>
+        </div>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.google.client_id_set && d.google.client_secret_set} /> YouTube (Google OAuth client)</div>
+          <ol className="list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
+            <li>In <a className="text-brand-400 underline" href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noreferrer">Google Cloud</a>, create a project and <b>enable YouTube Data API v3</b>.</li>
+            <li><b>OAuth consent screen</b>: External, add your Google account under <b>Test users</b>.</li>
+            <li><b>Credentials → Create credentials → OAuth client ID → Web application</b>. Authorised redirect URI:<br /><code className="select-all break-all text-ink-100">{d.google.redirect_uri}</code></li>
+            <li>Paste the Client ID and Client secret below, save, then click <b>Connect</b> next to YouTube.</li>
+          </ol>
+          <div><Label>{d.google.client_id_set ? `Client ID (set ${d.google.client_id_hint})` : "Client ID"}</Label>
+            <Input autoComplete="off" spellCheck={false} placeholder="…apps.googleusercontent.com" value={gid} onChange={(e) => setGid(e.target.value)} /></div>
+          <div><Label>{d.google.client_secret_set ? "Client secret (set)" : "Client secret"}</Label>
+            <Input type="password" autoComplete="off" spellCheck={false} value={gsecret} onChange={(e) => setGsecret(e.target.value)} /></div>
+          <Button loading={busy === "google"} disabled={!gid.trim() && !gsecret.trim()}
+            onClick={() => save("google", { ...(gid.trim() ? { google_client_id: gid } : {}), ...(gsecret.trim() ? { google_client_secret: gsecret } : {}) }, "Google credentials saved. Click Connect next to YouTube.")}>Save</Button>
+        </div>
+      </div>
+      {msg && <p className="mt-4 text-sm text-emerald-300">{msg}</p>}
+      <ErrorBox error={err} />
+    </Card>
   );
 }
 

@@ -37,10 +37,18 @@ if (["ffmpeg", "ffprobe"].every((n) => fs.existsSync(path.join(out, exe(n))))) {
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cg-ffmpeg-"));  // untrusted archives: unpacked in their own empty folder
 async function download(url, file) {
-  console.log(`downloading ${url}`);
-  const res = await fetch(url, { redirect: "follow" });
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  // build servers share IPs, so mirrors sometimes answer 429/5xx: wait and retry (30 s, 60 s, 120 s, 240 s)
+  for (let attempt = 1; ; attempt++) {
+    console.log(`downloading ${url}${attempt > 1 ? ` (attempt ${attempt})` : ""}`);
+    let res;
+    try { res = await fetch(url, { redirect: "follow" }); } catch (e) { res = { ok: false, status: e.code || "network error" }; }
+    if (res.ok) { fs.writeFileSync(file, Buffer.from(await res.arrayBuffer())); return; }
+    const retryable = res.status === 429 || res.status >= 500 || typeof res.status !== "number";
+    if (!retryable || attempt === 5) throw new Error(`${url}: HTTP ${res.status}`);
+    const wait = 30 * 2 ** (attempt - 1);
+    console.log(`  HTTP ${res.status}; retrying in ${wait} s`);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
 }
 function unzip(zip, dest) {
   fs.mkdirSync(dest, { recursive: true });

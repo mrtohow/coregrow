@@ -95,3 +95,51 @@ def email_test(request: Request, db: Session = Depends(get_db), user: User = Dep
     if not ok:
         raise HTTPException(502, f"Test email failed: {detail}")
     return {"ok": True, "detail": detail}
+
+
+# ---- API keys (desktop app: the owner pastes them here instead of editing .env)
+from typing import Optional as _Opt  # noqa: E402
+
+from pydantic import BaseModel as _BM  # noqa: E402
+
+
+class AppKeysIn(_BM):
+    openai_api_key: _Opt[str] = None        # None = leave unchanged, "" = remove
+    google_client_id: _Opt[str] = None
+    google_client_secret: _Opt[str] = None
+
+
+@router.get("/system/app-keys")
+def app_keys(user: User = Depends(require_role("owner"))):
+    from app.services import appkeys
+    return appkeys.status()
+
+
+@router.put("/system/app-keys")
+def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_db),
+                  user: User = Depends(require_role("owner"))):
+    from fastapi import HTTPException
+    from app.services import appkeys
+    if not appkeys.editable():
+        raise HTTPException(403, "On a server, keys are set in the server's environment file, not here.")
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Keys can only be changed on this computer.")
+    values = {}
+    try:
+        for field in ("openai_api_key", "google_client_id", "google_client_secret"):
+            v = getattr(body, field)
+            if v is not None:
+                values[field] = appkeys.validate(field, v)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if not values:
+        raise HTTPException(400, "Nothing to save.")
+    if values.get("openai_api_key"):
+        problem = appkeys.test_openai(values["openai_api_key"])
+        if problem:
+            raise HTTPException(400, problem)
+    appkeys.save(values)
+    audit(db, request, user.id, "settings.keys_changed", "settings", None,
+          changed=sorted(k for k in values), removed=sorted(k for k, v in values.items() if not v))
+    db.commit()
+    return appkeys.status()

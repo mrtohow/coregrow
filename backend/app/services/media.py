@@ -15,6 +15,7 @@ from app.jsonsafe import finite
 from app.models import MediaFile, Notification, ProjectAsset, User
 from app.services import analysis, color, probe
 from app.services.storage import ensure_local, get_storage
+from app.services.ffesc import filter_path
 
 VIDEO_EXT = {".mp4", ".mov", ".mxf", ".m4v", ".mts", ".avi", ".mkv", ".webm"}
 AUDIO_EXT = {".wav", ".mp3", ".aac", ".m4a", ".flac", ".aiff", ".aif", ".ogg"}
@@ -106,7 +107,7 @@ def make_proxy_and_thumb(m: MediaFile, src: str, proxy_height: int = 720, use_gp
     if m.color_profile in color.LOG_PROFILES:  # show a correct Rec.709 view of log footage
         cube = color.cached_cube(s.work_dir, m.color_profile, 0, 0, 0)
         vf += ["scale=in_color_matrix=bt709:in_range=tv:out_range=pc", "format=gbrpf32le",
-               f"lut3d=file='{cube}':interp=tetrahedral"]
+               f"lut3d=file='{filter_path(cube)}':interp=tetrahedral"]
     height = min(proxy_height, m.height or proxy_height)
     vf += [f"scale=-2:{height}:flags=bicubic", "format=yuv420p"]
     proxy = work / "proxy.mp4"

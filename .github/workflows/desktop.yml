@@ -51,6 +51,12 @@ jobs:
           npm ci --prefix frontend
           npm ci --prefix desktop
 
+      - name: Cache FFmpeg (pinned versions; avoids re-downloading and rate limits)
+        uses: actions/cache@v4
+        with:
+          path: desktop/vendor/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('desktop/scripts/fetch-ffmpeg.mjs') }}
+
       - name: Fetch FFmpeg for this platform
         run: node desktop/scripts/fetch-ffmpeg.mjs --arch ${{ matrix.arch }}
 

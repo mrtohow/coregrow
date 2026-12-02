@@ -228,7 +228,7 @@ def test_publish_failure_is_reported_not_faked(auth):
 def test_ai_task_fails_honestly_without_openai(auth):
     t = auth.post(f"{API}/ai/tasks", json={"instruction": "Research five trending topics"}).json()
     t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
-    assert t["status"] == "failed" and "OPENAI_API_KEY" in t["error"]
+    assert t["status"] == "failed" and "OpenAI API key" in t["error"]
 
 
 def test_ai_orchestration_with_stubbed_model(auth, monkeypatch):
@@ -347,3 +347,35 @@ def test_media_list_survives_nan_and_infinity(auth):
     m = r.json()[0]
     assert m["analysis"]["audio"]["noise_floor_db"] is None and m["analysis"]["stats"]["blur_mean"] is None
     assert m["analysis"]["stats"]["ok"] == 1.5 and m["duration_s"] is None
+
+
+def test_windows_paths_are_escaped_for_ffmpeg_filters():
+    from app.services.ffesc import filter_path
+    assert filter_path("C:\\Users\\Me\\AppData\\meta.txt") == "C\\:/Users/Me/AppData/meta.txt"
+    assert filter_path("/tmp/it's,here.cube") == "/tmp/it\\'s\\,here.cube"
+
+
+def test_app_keys_saved_to_env_file_and_applied(tmp_path, monkeypatch, auth):
+    import pytest as _pt
+    from app.config import get_settings
+    from app.services import appkeys
+    # not the desktop app: the API refuses (keys belong in the server's environment there)
+    assert auth.get("/api/v1/system/app-keys").json()["editable"] is False
+    assert auth.put("/api/v1/system/app-keys", json={"google_client_id": "1-a.apps.googleusercontent.com"}).status_code == 403
+    # desktop: written to <data>/.env, applied without restart, never echoed back in full
+    monkeypatch.setenv("COREGROW_DATA_DIR", str(tmp_path))
+    (tmp_path / ".env").write_text("SECRET_KEY=keep-me\nGOOGLE_CLIENT_ID=\n")
+    with _pt.raises(ValueError):
+        appkeys.validate("openai_api_key", "not-a-key")
+    try:
+        appkeys.save({"google_client_id": appkeys.validate("google_client_id", " 123-abc.apps.googleusercontent.com "),
+                      "google_client_secret": "GOCSPX-abcdefghijkl"})
+        text = (tmp_path / ".env").read_text()
+        assert "SECRET_KEY=keep-me" in text and "GOOGLE_CLIENT_ID=123-abc.apps.googleusercontent.com" in text
+        assert text.count("GOOGLE_CLIENT_ID=") == 1 and "GOOGLE_CLIENT_SECRET=GOCSPX-abcdefghijkl" in text
+        assert get_settings().google_client_id == "123-abc.apps.googleusercontent.com"
+        st = appkeys.status()
+        assert st["google"]["client_secret_set"] and "GOCSPX" not in str(st)
+    finally:
+        appkeys.save({"google_client_id": "", "google_client_secret": ""})
+    assert get_settings().google_client_id is None or get_settings().google_client_id == ""

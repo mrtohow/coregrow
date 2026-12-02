@@ -25,12 +25,18 @@ def client():
     global _client
     s = get_settings()
     if not s.openai_api_key:
-        raise AINotConfigured("OpenAI is not configured. Set OPENAI_API_KEY in the backend environment (Settings → Integrations).")
+        raise AINotConfigured("OpenAI is not configured. Add your OpenAI API key in Settings → AI & connections.")
     if _client is None:
         from openai import OpenAI
 
         _client = OpenAI(api_key=s.openai_api_key, timeout=180, max_retries=2)
     return _client
+
+
+def reset_client() -> None:
+    """Called when the owner changes the key in Settings."""
+    global _client
+    _client = None
 
 
 def is_configured() -> bool:

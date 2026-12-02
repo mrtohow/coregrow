@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.config import get_settings
+from app.services.ffesc import filter_path
 
 SAMPLE_FPS = 4
 
@@ -33,7 +34,7 @@ def measure_video(path: str, bit_depth: int = 8) -> Dict[str, Any]:
         meta = Path(td) / "meta.txt"
         vf = (f"fps={SAMPLE_FPS},scale=960:-2:flags=area,signalstats,"
               f"blurdetect=block_width=32:block_height=32:planes=1,scdet=threshold=14,"
-              f"metadata=mode=print:file='{meta.as_posix()}'")
+              f"metadata=mode=print:file='{filter_path(meta)}'")
         cmd = [s.ffmpeg_path, "-hide_banner", "-nostats", "-i", path, "-map", "0:v:0", "-vf", vf,
                "-an", "-f", "null", "-"]
         res = _run(cmd)
