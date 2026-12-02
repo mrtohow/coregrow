@@ -37,6 +37,14 @@ export default function SetupPage() {
           <div><Label hint="at least 12 characters">Password</Label><Input type="password" autoComplete="new-password" minLength={12} required value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
           <div><Label>Repeat password</Label><Input type="password" autoComplete="new-password" minLength={12} required value={f.repeat} onChange={(e) => setF({ ...f, repeat: e.target.value })} /></div>
           <ErrorBox error={error} />
+          {f.password.length > 0 && f.password.length < 12 && (
+            <p className="text-sm text-amber-300" role="status">
+              Password is {f.password.length} characters — add {12 - f.password.length} more (at least 12).
+            </p>
+          )}
+          {f.password.length >= 12 && f.repeat.length > 0 && f.repeat !== f.password && (
+            <p className="text-sm text-amber-300" role="status">The two passwords don&apos;t match yet.</p>
+          )}
           <Button type="submit" className="w-full" loading={busy} disabled={f.password.length < 12}>Create account and start</Button>
         </form>
       )}
