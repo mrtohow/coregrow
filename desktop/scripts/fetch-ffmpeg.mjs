@@ -44,7 +44,10 @@ async function download(url, file) {
 }
 function unzip(zip, dest) {
   fs.mkdirSync(dest, { recursive: true });
-  execFileSync("tar", ["-xf", zip, "-C", dest]); // bsdtar: built into macOS and Windows 10+
+  // bsdtar unpacks .zip and is built into macOS and Windows 10+. On Windows, call it by full path: a GNU tar
+  // from Git Bash earlier on PATH reads "C:\..." as a remote host and fails.
+  const tar = process.platform === "win32" ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+  execFileSync(tar, ["-xf", zip, "-C", dest]);
 }
 function find(dir, name) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
