@@ -1,0 +1,60 @@
+# Local / single-server deployment. For production use managed Postgres, Redis and S3 storage.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: coregrow
+      POSTGRES_USER: coregrow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-coregrow-dev-only}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U coregrow"], interval: 5s, retries: 10}
+
+  redis:
+    image: redis:7
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10}
+
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://coregrow:${POSTGRES_PASSWORD:-coregrow-dev-only}@db:5432/coregrow
+      REDIS_URL: redis://redis:6379/0
+      CELERY_EAGER: "false"
+    volumes: [media:/data]
+    ports: ["8000:8000"]
+    depends_on: {db: {condition: service_healthy}, redis: {condition: service_healthy}}
+
+  worker:
+    build: ./backend
+    command: celery -A app.worker worker -Q video,ai,default,celery -c 2 --loglevel=info
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://coregrow:${POSTGRES_PASSWORD:-coregrow-dev-only}@db:5432/coregrow
+      REDIS_URL: redis://redis:6379/0
+      CELERY_EAGER: "false"
+    volumes: [media:/data]
+    depends_on: [api]
+    # GPU rendering (NVIDIA): uncomment and set GPU_ENCODING=true
+    # deploy: {resources: {reservations: {devices: [{driver: nvidia, count: 1, capabilities: [gpu, video]}]}}}
+
+  beat:
+    build: ./backend
+    command: celery -A app.worker beat --loglevel=info --schedule /data/work/celerybeat-schedule
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://coregrow:${POSTGRES_PASSWORD:-coregrow-dev-only}@db:5432/coregrow
+      REDIS_URL: redis://redis:6379/0
+      CELERY_EAGER: "false"
+    volumes: [media:/data]
+    depends_on: [api]
+
+  web:
+    build:
+      context: ./frontend
+      args: {NEXT_PUBLIC_API_URL: "http://localhost:8000"}
+    ports: ["3000:3000"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  media:

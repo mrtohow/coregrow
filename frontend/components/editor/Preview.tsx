@@ -1,0 +1,149 @@
+"use client";
+import { CSSProperties, useEffect, useRef } from "react";
+import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, speedOf, Track } from "@/lib/cgproj";
+
+/**
+ * Preview monitor. Every visible picture track is a layer (picture-in-picture, opacity,
+ * transform, masks), playing the browser-friendly proxy — originals such as 10-bit 4:2:2
+ * XAVC cannot play in browsers. Log proxies already carry the S-Log3 → Rec.709 transform;
+ * grades, adjustment layers and masks are CSS approximations. Audio clips play through
+ * separate elements so mute / solo / volume / fades are heard. The final render uses the
+ * full-quality FFmpeg pipeline from the original files.
+ */
+type Props = { doc: Doc; media: Record<string, any>; playhead: number; playing: boolean; onTime: (t: number) => void };
+
+function gradeFilter(c: Clip): string {
+  const g = c.props.grade;
+  return [
+    g.exposure ? `brightness(${Math.pow(2, g.exposure * 0.5).toFixed(3)})` : "",
+    g.contrast ? `contrast(${(1 + g.contrast / 200).toFixed(3)})` : "",
+    g.saturation ? `saturate(${(1 + g.saturation / 100).toFixed(3)})` : "",
+    g.temperature > 0 ? `sepia(${(g.temperature / 400).toFixed(3)})` : "",
+    c.effects.some((e) => e.enabled && e.type === "black_white") ? "grayscale(1)" : "",
+    c.effects.some((e) => e.enabled && e.type === "blur") ? "blur(3px)" : "",
+  ].filter(Boolean).join(" ");
+}
+
+function maskStyle(c: Clip): CSSProperties {
+  const m = c.props.mask;
+  if (!m) return {};
+  const f = Math.max(0.1, m.feather * 100);
+  const [inC, outC] = m.invert ? ["transparent", "black"] : ["black", "transparent"];
+  const img = m.shape === "ellipse"
+    ? `radial-gradient(ellipse ${m.w * 50}% ${m.h * 50}% at ${m.x * 100}% ${m.y * 100}%, ${inC} ${Math.max(0, 100 - f * 4)}%, ${outC} 100%)`
+    : [`linear-gradient(to right, ${outC} ${(m.x - m.w / 2) * 100 - f}%, ${inC} ${(m.x - m.w / 2) * 100 + f}%, ${inC} ${(m.x + m.w / 2) * 100 - f}%, ${outC} ${(m.x + m.w / 2) * 100 + f}%)`,
+       `linear-gradient(to bottom, ${outC} ${(m.y - m.h / 2) * 100 - f}%, ${inC} ${(m.y - m.h / 2) * 100 + f}%, ${inC} ${(m.y + m.h / 2) * 100 - f}%, ${outC} ${(m.y + m.h / 2) * 100 + f}%)`].join(", ");
+  return { WebkitMaskImage: img, maskImage: img, ...(m.shape === "rectangle" && !m.invert ? { WebkitMaskComposite: "source-in", maskComposite: "intersect" } : {}) } as CSSProperties;
+}
+
+/** Keep a media element in sync with the timeline (source time = in + (t - start) × speed). */
+function useSync(ref: React.RefObject<HTMLMediaElement | null>, clip: Clip, playhead: number, playing: boolean, src?: string | null) {
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || !src) return;
+    const sp = speedOf(clip);
+    if (Math.abs(v.playbackRate - sp) > 1e-3) v.playbackRate = Math.min(16, Math.max(0.0625, sp));
+    const want = clip.in_point + (playhead - clip.start) * sp;
+    if (Math.abs(v.currentTime - want) > (playing ? 0.35 : 0.04)) v.currentTime = want;
+    if (playing && v.paused) v.play().catch(() => {});
+    if (!playing && !v.paused) v.pause();
+  }, [playhead, playing, clip.id, clip.in_point, clip.start, clip.props.speed, src]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+function fadeGain(c: Clip, t: number) {
+  const into = t - c.start, left = end(c) - t;
+  let g = 1;
+  if (c.props.fade_in > 0 && into < c.props.fade_in) g *= Math.max(0, into / c.props.fade_in);
+  if (c.props.fade_out > 0 && left < c.props.fade_out) g *= Math.max(0, left / c.props.fade_out);
+  return g;
+}
+
+function VisualLayer({ clip, m, doc, base, playhead, playing }: { clip: Clip; m: any; doc: Doc; base: boolean; playhead: number; playing: boolean }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const src = m?.kind === "image" ? null : m?.proxy_url;
+  useSync(ref, clip, playhead, playing, src);
+  const p = clip.props;
+  const style: CSSProperties = {
+    filter: gradeFilter(clip), opacity: p.opacity * (base ? 1 : fadeGain(clip, playhead)),
+    objectFit: p.transform.fit === "fill" ? "cover" : "contain",
+    transform: `translate(${(p.transform.x / doc.timeline.width) * 100}%, ${(p.transform.y / doc.timeline.height) * 100}%) scale(${p.transform.scale})`,
+    ...maskStyle(clip),
+  };
+  if (src) return <video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} />;
+  if (m?.kind === "image" && m.thumbnail_url) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={m.thumbnail_url} alt="" className="absolute inset-0 h-full w-full" style={style} />;
+  }
+  return base ? <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">{m && !m.proxy_url ? "Preparing preview proxy…" : "Media missing"}</div> : null;
+}
+
+function AudioVoice({ clip, track, m, playhead, playing }: { clip: Clip; track: Track; m: any; playhead: number; playing: boolean }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const src = m?.kind === "audio" ? m.audio_url : m?.proxy_url;  // video proxies carry the embedded audio
+  useSync(ref, clip, playhead, playing, src);
+  const p = clip.props;
+  const vol = Math.min(1, Math.max(0, track.volume * p.volume * Math.pow(10, (p.gain_db || 0) / 20) * fadeGain(clip, playhead)));
+  useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol]);
+  if (!src) return null;
+  // a <video> element plays audio-only files too and handles the proxy's AAC track
+  return <video ref={ref} src={src} className="hidden" playsInline preload="auto" />;
+}
+
+export function Preview({ doc, media, playhead, playing, onTime }: Props) {
+  const layers = activeVisuals(doc, playhead);
+  const texts = activeTexts(doc, playhead);
+  const adjust = activeAdjustments(doc, playhead);
+  const voices = activeAudio(doc, playhead);
+  const top = layers[layers.length - 1];
+  const topMedia = top?.media_id ? media[top.media_id] : null;
+  const proxy = topMedia?.analysis?.proxy;
+
+  // drive the playhead from a clock while playing (covers gaps, images and titles)
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    let last = performance.now();
+    let t = playhead;
+    const tick = (now: number) => {
+      t += (now - last) / 1000;
+      last = now;
+      onTime(t);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const aspect = doc.timeline.width / doc.timeline.height;
+  const adjFilter = adjust.map(gradeFilter).filter(Boolean).join(" ");
+
+  return (
+    <div className="flex h-full items-center justify-center bg-black p-3">
+      <div className="relative max-h-full max-w-full overflow-hidden bg-black" style={{ aspectRatio: `${aspect}`, height: "100%", containerType: "size" }}>
+        <div className="absolute inset-0" style={{ filter: adjFilter || undefined }}>
+          {layers.map((c, i) => <VisualLayer key={c.id} clip={c} m={c.media_id ? media[c.media_id] : null} doc={doc} base={i === 0} playhead={playhead} playing={playing} />)}
+          {!layers.length && <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">No clip at playhead</div>}
+        </div>
+        {voices.map(({ clip, track }) => <AudioVoice key={clip.id} clip={clip} track={track} m={clip.media_id ? media[clip.media_id] : null} playhead={playhead} playing={playing} />)}
+        {texts.map((t) => (
+          <div key={t.id} className="pointer-events-none absolute inset-x-0 px-[4%] text-center font-semibold"
+            style={{
+              top: { top: "8%", center: "45%", bottom: "80%", lower_third: "72%" }[t.props.style.position],
+              color: t.props.style.color.slice(0, 7), fontSize: `${(t.props.style.size / 1080) * 100}cqh`,
+              textShadow: "0 2px 8px rgba(0,0,0,.6)", opacity: fadeGain(t, playhead),
+            }}>
+            <span style={t.props.style.box ? { background: "rgba(0,0,0,.6)", padding: "0.15em 0.4em" } : {}}>{t.props.text}</span>
+          </div>
+        ))}
+        {doc.captions.filter((c) => playhead >= c.start && playhead < c.end).map((c, i) => (
+          <div key={i} className="pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[3.2cqh] text-white" style={{ textShadow: "0 0 4px #000, 0 0 2px #000" }}>{c.text}</div>
+        ))}
+        <div className="pointer-events-none absolute right-2 top-2 flex gap-1 text-[10px]">
+          {proxy && topMedia?.height > proxy.height && <span className="rounded bg-black/60 px-1.5 py-0.5 text-amber-200" title="Preview plays a proxy; the export renders from the original files">Proxy {proxy.height}p · original {topMedia.height}p</span>}
+          {layers.length > 1 && <span className="rounded bg-black/60 px-1.5 py-0.5 text-ink-200">{layers.length} layers</span>}
+          {adjust.length > 0 && <span className="rounded bg-black/60 px-1.5 py-0.5 text-ink-200">adjustment</span>}
+        </div>
+      </div>
+    </div>
+  );
+}

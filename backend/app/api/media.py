@@ -1,0 +1,243 @@
+"""Resumable chunked uploads, media library, colour-profile confirmation, secure downloads."""
+import math
+import shutil
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.common import get_owned, ser
+from app.config import get_settings
+from app.db import get_db
+from app.deps import audit, current_user, require_role
+from app.models import MediaFile, Project, TimelineClip, UploadSession, User
+from app.services import color
+from app.services.media import ingest_file, quota_for, safe_name, storage_used, validate_filename
+from app.services.storage import ensure_local, get_storage, verify_download
+from app.worker import enqueue
+
+router = APIRouter(tags=["media"])
+
+
+def _chunk_dir(session_id: str) -> Path:
+    return Path(get_settings().work_dir) / "uploads" / session_id
+
+
+class UploadInit(BaseModel):
+    filename: str = Field(min_length=1, max_length=400)
+    size_bytes: int = Field(gt=0)
+    project_id: Optional[str] = None
+
+
+def media_out(m: MediaFile) -> dict:
+    d = ser(m, exclude=("probe",))
+    st = get_storage()
+    d["thumbnail_url"] = st.signed_url(m.thumbnail_key, 3600) if m.thumbnail_key else None
+    d["proxy_url"] = st.signed_url(m.proxy_key, 3600) if m.proxy_key else None
+    d["color_profile_label"] = color.PROFILES.get(m.color_profile, m.color_profile)
+    # audio files play natively in browsers: preview from the untouched original (short-lived signed URL)
+    d["audio_url"] = st.signed_url(m.storage_key, 3600) if m.kind == "audio" and m.storage_key else None
+    d["has_waveform"] = bool((m.audio or {}).get("waveform_key"))
+    d["detected"] = {  # what the editor shows on import
+        "type": m.kind, "resolution": f"{m.width}x{m.height}" if m.width else None, "frame_rate": m.fps,
+        "duration_s": m.duration_s, "video_codec": m.video_codec, "audio_codec": (m.audio or {}).get("codec"),
+        "audio_channels": (m.audio or {}).get("channels"), "channel_layout": (m.audio or {}).get("channel_layout"),
+        "sample_rate": (m.audio or {}).get("sample_rate"), "bit_depth": m.bit_depth, "chroma": m.chroma,
+        "colour_profile": m.color_profile, "colour_profile_source": m.color_profile_source,
+        "camera": {k: v for k, v in (m.camera or {}).items() if k in ("manufacturer", "model", "gamma", "primaries", "capture_fps")},
+    }
+    return d
+
+
+@router.post("/uploads")
+def init_upload(body: UploadInit, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    s = get_settings()
+    try:
+        validate_filename(body.filename)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if body.size_bytes > s.max_upload_bytes:
+        raise HTTPException(413, f"File exceeds the {s.max_upload_bytes // 1024**3} GB upload limit")
+    used, quota = storage_used(db, user.id), quota_for(user)
+    if used + body.size_bytes > quota:
+        raise HTTPException(507, f"Storage quota exceeded: {used / 1024**3:.1f} GB of {quota / 1024**3:.0f} GB used. "
+                                 "Delete unused media or raise STORAGE_QUOTA_BYTES.")
+    if body.project_id:
+        get_owned(db, Project, body.project_id, user.id)
+    us = UploadSession(owner_id=user.id, project_id=body.project_id, filename=safe_name(body.filename),
+                       size_bytes=body.size_bytes, chunk_bytes=s.upload_chunk_bytes, received=[])
+    db.add(us)
+    db.commit()
+    _chunk_dir(us.id).mkdir(parents=True, exist_ok=True)
+    return {"upload_id": us.id, "chunk_bytes": us.chunk_bytes, "total_chunks": math.ceil(us.size_bytes / us.chunk_bytes)}
+
+
+@router.get("/uploads/{upload_id}")
+def upload_status(upload_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    us = get_owned(db, UploadSession, upload_id, user.id)
+    return {"upload_id": us.id, "status": us.status, "received": sorted(us.received), "chunk_bytes": us.chunk_bytes,
+            "total_chunks": math.ceil(us.size_bytes / us.chunk_bytes), "media_file_id": us.media_file_id}
+
+
+@router.put("/uploads/{upload_id}/chunks/{index}")
+async def upload_chunk(upload_id: str, index: int, request: Request, db: Session = Depends(get_db),
+                       user: User = Depends(require_role("editor"))):
+    us = get_owned(db, UploadSession, upload_id, user.id)
+    if us.status != "open":
+        raise HTTPException(409, "Upload is already finished")
+    total = math.ceil(us.size_bytes / us.chunk_bytes)
+    if not 0 <= index < total:
+        raise HTTPException(400, "Chunk index out of range")
+    expected = us.chunk_bytes if index < total - 1 else us.size_bytes - us.chunk_bytes * (total - 1)
+    part = _chunk_dir(us.id) / f"{index:06d}.part"
+    tmp = part.with_suffix(".tmp")
+    n = 0
+    with open(tmp, "wb") as fh:
+        async for data in request.stream():
+            n += len(data)
+            if n > expected:
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(400, "Chunk larger than expected")
+            fh.write(data)
+    if n != expected:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, f"Chunk size {n} does not match expected {expected}; resend it")
+    tmp.replace(part)
+    db.refresh(us)
+    if index not in us.received:
+        us.received = sorted(set(us.received) | {index})
+    db.commit()
+    return {"received": len(us.received), "total_chunks": total}
+
+
+@router.post("/uploads/{upload_id}/complete")
+def complete_upload(upload_id: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    us = get_owned(db, UploadSession, upload_id, user.id)
+    total = math.ceil(us.size_bytes / us.chunk_bytes)
+    missing = [i for i in range(total) if i not in us.received]
+    if missing:
+        raise HTTPException(409, {"message": "Upload incomplete", "missing_chunks": missing[:100]})
+    d = _chunk_dir(us.id)
+    assembled = d / us.filename
+    with open(assembled, "wb") as out:
+        for i in range(total):
+            with open(d / f"{i:06d}.part", "rb") as fh:
+                shutil.copyfileobj(fh, out, 8 * 1024 * 1024)
+    if assembled.stat().st_size != us.size_bytes:
+        raise HTTPException(400, "Assembled file size mismatch; restart the upload")
+    try:
+        m = ingest_file(db, user.id, str(assembled), us.filename, us.project_id)
+    except (ValueError, FileExistsError) as exc:
+        raise HTTPException(400, str(exc))
+    us.status, us.media_file_id = "completed", m.id
+    audit(db, request, user.id, "media.upload", "media_file", m.id, filename=m.filename, size=m.size_bytes, sha256=m.sha256)
+    db.commit()
+    shutil.rmtree(d, ignore_errors=True)
+    if m.status == "uploaded":
+        enqueue("analyse", m.id)
+    return media_out(m)
+
+
+@router.get("/media")
+def list_media(project_id: Optional[str] = None, kind: Optional[str] = None, db: Session = Depends(get_db),
+               user: User = Depends(current_user)):
+    q = db.query(MediaFile).filter(MediaFile.owner_id == user.id)
+    if project_id:
+        q = q.filter(MediaFile.project_id == project_id)
+    if kind:
+        q = q.filter(MediaFile.kind == kind)
+    return [media_out(m) for m in q.order_by(MediaFile.created_at.desc()).limit(500).all()]
+
+
+@router.get("/media/storage")
+def storage_usage(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    used, quota = storage_used(db, user.id), quota_for(user)
+    from sqlalchemy import func
+    by_kind = dict(db.query(MediaFile.kind, func.sum(MediaFile.size_bytes)).filter(MediaFile.owner_id == user.id)
+                   .group_by(MediaFile.kind).all())
+    return {"used_bytes": used, "quota_bytes": quota, "percent": round(100 * used / quota, 2) if quota else 0,
+            "by_kind": {k: int(v or 0) for k, v in by_kind.items()}, "backend": get_settings().storage_backend}
+
+
+@router.get("/media/{media_id}")
+def get_media(media_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    m = get_owned(db, MediaFile, media_id, user.id)
+    d = media_out(m)
+    d["probe"] = m.probe
+    return d
+
+
+@router.get("/media/{media_id}/waveform")
+def waveform(media_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    import json
+    from fastapi.responses import Response
+    m = get_owned(db, MediaFile, media_id, user.id)
+    key = (m.audio or {}).get("waveform_key")
+    if not key:
+        raise HTTPException(404, "No waveform for this media (no audio, or analysis not finished)")
+    path = ensure_local(key, f"wave/{m.id}")
+    return Response(content=open(path, "rb").read(), media_type="application/json",
+                    headers={"Cache-Control": "private, max-age=86400"})
+
+
+class ColourIn(BaseModel):
+    color_profile: str
+
+
+@router.post("/media/{media_id}/color-profile")
+def confirm_colour(media_id: str, body: ColourIn, request: Request, db: Session = Depends(get_db),
+                   user: User = Depends(require_role("editor"))):
+    """The owner confirms the input colour profile (required when metadata is missing/suspect)."""
+    if body.color_profile not in color.PROFILES or body.color_profile == "unknown":
+        raise HTTPException(400, f"Choose one of: {', '.join(k for k in color.PROFILES if k != 'unknown')}")
+    m = get_owned(db, MediaFile, media_id, user.id)
+    m.color_profile, m.color_profile_source = body.color_profile, "owner"
+    audit(db, request, user.id, "media.color_profile_confirmed", "media_file", m.id, profile=body.color_profile)
+    db.commit()
+    if m.kind == "video":
+        enqueue("analyse", m.id)  # rebuild proxy/analysis with the correct transform
+    return media_out(m)
+
+
+@router.post("/media/{media_id}/reanalyse")
+def reanalyse(media_id: str, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    m = get_owned(db, MediaFile, media_id, user.id)
+    enqueue("analyse", m.id)
+    return {"queued": True}
+
+
+@router.delete("/media/{media_id}")
+def delete_media(media_id: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("owner"))):
+    m = get_owned(db, MediaFile, media_id, user.id)
+    if db.query(TimelineClip).filter_by(media_file_id=m.id).first():
+        raise HTTPException(409, "This media is used in a timeline; remove it from the edit first")
+    st = get_storage()
+    for k in (m.storage_key, m.proxy_key, m.thumbnail_key):
+        if k:
+            st.delete(k)
+    audit(db, request, user.id, "media.delete", "media_file", m.id, filename=m.filename, sha256=m.sha256)
+    db.delete(m)
+    db.commit()
+    return {"deleted": True}
+
+
+@router.get("/media/{media_id}/download")
+def download_link(media_id: str, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    m = get_owned(db, MediaFile, media_id, user.id)
+    audit(db, request, user.id, "media.download_link", "media_file", m.id)
+    db.commit()
+    return {"url": get_storage().signed_url(m.storage_key, 900, m.filename), "expires_in": 900}
+
+
+@router.get("/files/download", include_in_schema=False)
+def signed_download(key: str = Query(...), exp: int = Query(...), sig: str = Query(...)):
+    """Serves local-storage files behind short-lived HMAC signatures (S3 uses presigned URLs)."""
+    if not verify_download(key, exp, sig):
+        raise HTTPException(403, "Link expired or invalid")
+    path = get_storage().local_path(key)
+    if not path or not Path(path).exists():
+        raise HTTPException(404, "File not found")
+    return FileResponse(path, filename=Path(key).name)

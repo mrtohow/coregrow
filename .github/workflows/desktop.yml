@@ -1,0 +1,92 @@
+# Builds the Coregrow AI desktop app for macOS (Intel + Apple Silicon) and Windows from this one codebase.
+# Each platform also runs the backend tests and a smoke test of the bundled server before packaging.
+# Installers appear under the run's "Artifacts". Pushing a tag like v1.0.1 also attaches them to a GitHub Release.
+name: Desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write   # only used to attach installers to a Release on tags
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS Intel,         os: macos-15-intel, arch: x64 }
+          - { name: macOS Apple Silicon, os: macos-15,       arch: arm64 }
+          - { name: Windows,             os: windows-latest, arch: x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements-dev.txt pyinstaller==6.11.1
+          npm ci --prefix frontend
+          npm ci --prefix desktop
+
+      - name: Fetch FFmpeg for this platform
+        run: node desktop/scripts/fetch-ffmpeg.mjs --arch ${{ matrix.arch }}
+
+      - name: Backend tests (with the bundled FFmpeg)
+        working-directory: backend
+        run: |
+          FF="$(cd ../desktop/vendor/ffmpeg/$(node -p 'process.platform')-${{ matrix.arch }} && pwd)"
+          export PATH="$FF:$PATH"
+          python -m pytest -q
+
+      - name: Frontend tests and type-check
+        working-directory: frontend
+        run: |
+          npm test
+          npx tsc --noEmit
+
+      - name: Build app and installer
+        env:
+          PYTHON: python
+        run: node desktop/scripts/build.mjs --package --arch ${{ matrix.arch }}
+
+      - name: Smoke test the bundled server
+        run: node desktop/scripts/smoke.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Coregrow-AI-${{ runner.os }}-${{ matrix.arch }}
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.exe
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/dist/*.dmg
+            desktop/dist/*.exe

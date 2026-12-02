@@ -1,0 +1,329 @@
+"""Integration tests through the HTTP API (real FFmpeg, real database, local storage)."""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from app.agents import llm, workforce
+from app.db import SessionLocal
+from app.models import AITask, ContentItem, SocialAccount, User
+from app.security import CredentialVault
+from tests.conftest import OWNER, make_clip, needs_ffmpeg, upload
+
+API = "/api/v1"
+
+
+# --------------------------------------------------------------------------- auth
+def test_requires_login(client):
+    assert client.get(f"{API}/dashboard").status_code == 401
+
+
+def test_login_logout_and_bad_password(client):
+    assert client.post(f"{API}/auth/login", json={**OWNER, "password": "wrong-password-xx"}).status_code == 401
+    r = client.post(f"{API}/auth/login", json=OWNER)
+    assert r.status_code == 200 and "password_hash" not in json.dumps(r.json())
+    assert client.get(f"{API}/auth/me").json()["user"]["email"] == OWNER["email"]
+    client.post(f"{API}/auth/logout")
+    client.cookies.clear()
+    assert client.get(f"{API}/auth/me").status_code == 401
+
+
+def test_login_rate_limit(client):
+    for _ in range(10):
+        client.post(f"{API}/auth/login", json={**OWNER, "password": "wrong-password-xx"})
+    assert client.post(f"{API}/auth/login", json=OWNER).status_code == 429
+
+
+def test_viewer_cannot_approve_or_edit(client):
+    from app.security import hash_password
+    db = SessionLocal()
+    db.add(User(email="viewer@example.com", password_hash=hash_password("viewer-password-123"), role="viewer"))
+    db.commit()
+    client.post(f"{API}/auth/login", json={"email": "viewer@example.com", "password": "viewer-password-123"})
+    assert client.post(f"{API}/projects", json={"name": "x"}).status_code == 403
+
+
+def test_dashboard_empty_state(auth):
+    d = auth.get(f"{API}/dashboard").json()
+    assert d["counts"]["projects"] == 0 and d["pending_approvals"] == [] and d["performance"] == {}
+
+
+# --------------------------------------------------------------------------- uploads & storage
+def test_resumable_upload_and_quota(auth, tmp_path):
+    f = tmp_path / "notes.srt"
+    f.write_bytes(b"1\n00:00:00,000 --> 00:00:01,000\nHi\n" * 20000)
+    data = f.read_bytes()
+    r = auth.post(f"{API}/uploads", json={"filename": f.name, "size_bytes": len(data)}).json()
+    cb = r["chunk_bytes"]
+    # send chunks out of order and skip one: completion must refuse and report missing chunk
+    for i in reversed(range(1, r["total_chunks"])):
+        auth.put(f"{API}/uploads/{r['upload_id']}/chunks/{i}", content=data[i * cb:(i + 1) * cb])
+    resp = auth.post(f"{API}/uploads/{r['upload_id']}/complete")
+    assert resp.status_code == 409 and 0 in resp.json()["detail"]["missing_chunks"]
+    assert auth.get(f"{API}/uploads/{r['upload_id']}").json()["received"] == list(range(1, r["total_chunks"]))
+    auth.put(f"{API}/uploads/{r['upload_id']}/chunks/0", content=data[:cb])  # resume
+    m = auth.post(f"{API}/uploads/{r['upload_id']}/complete").json()
+    assert m["size_bytes"] == len(data)
+    assert auth.post(f"{API}/uploads", json={"filename": "big.mov", "size_bytes": 10 ** 15}).status_code in (413, 507)
+    assert auth.post(f"{API}/uploads", json={"filename": "evil.exe", "size_bytes": 10}).status_code == 400
+
+
+def test_wrong_chunk_size_rejected(auth):
+    r = auth.post(f"{API}/uploads", json={"filename": "a.wav", "size_bytes": 1000}).json()
+    assert auth.put(f"{API}/uploads/{r['upload_id']}/chunks/0", content=b"x" * 10).status_code == 400
+
+
+@needs_ffmpeg
+def test_original_is_preserved_byte_for_byte(auth, tmp_path):
+    from app.services.storage import get_storage
+    clip = make_clip(tmp_path / "C0001.MP4")
+    m = upload(auth, clip)
+    stored = Path(get_storage().local_path(m["storage_key"]))
+    assert stored.read_bytes() == clip.read_bytes()
+    with pytest.raises(FileExistsError):
+        get_storage().put_file(str(clip), m["storage_key"])
+    # duplicate upload re-uses the stored original
+    assert upload(auth, clip)["id"] == m["id"]
+
+
+# --------------------------------------------------------------------------- video pipeline end to end
+@needs_ffmpeg
+def test_video_pipeline_4k_render_and_cgproj(auth, tmp_path):
+    p = auth.post(f"{API}/projects", json={"name": "Launch film"}).json()
+    uhd = upload(auth, make_clip(tmp_path / "UHD.MP4", size="3840x2160", seconds=2), p["id"])
+    hd = upload(auth, make_clip(tmp_path / "HD.MP4", size="1920x1080", seconds=2, tone=660), p["id"])
+    m = auth.get(f"{API}/media/{uhd['id']}").json()
+    assert m["status"] == "ready", m.get("error")
+    assert (m["width"], m["height"], m["fps"]) == (3840, 2160, "25/1")
+    assert m["analysis"]["segments"] and m["proxy_url"] and m["thumbnail_url"]
+
+    tl = auth.post(f"{API}/projects/{p['id']}/timelines", json={"name": "Edit"}).json()
+    assert (tl["timeline"]["width"], tl["timeline"]["fps"]) == (3840, "25/1")  # inherited from source
+    doc = auth.get(f"{API}/timelines/{tl['id']}").json()["document"]
+    doc["tracks"] = [
+        {"kind": "video", "clips": [{"id": "11111111-1111-1111-1111-111111111111", "media_id": uhd["id"], "start": 0, "in_point": 0, "out_point": 1.5},
+                                    {"id": "22222222-2222-2222-2222-222222222222", "media_id": uhd["id"], "start": 1.2, "in_point": 0.2, "out_point": 1.5,
+                                     "props": {"grade": {"contrast": 10, "saturation": 5}}}],
+         "transitions": [{"from_clip": "11111111-1111-1111-1111-111111111111", "to_clip": "22222222-2222-2222-2222-222222222222", "duration": 0.3}]},
+        {"kind": "text", "clips": [{"start": 0.1, "in_point": 0, "out_point": 1.0, "props": {"text": "We Listen."}}]},
+        {"kind": "audio", "clips": [{"media_id": uhd["id"], "start": 0, "in_point": 0, "out_point": 2.0,
+                                      "props": {"keyframes": {"volume": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]}}}]}]
+    doc["captions"] = [{"start": 0, "end": 1, "text": "Coregrow"}]
+    saved = auth.put(f"{API}/timelines/{tl['id']}", json={"document": doc, "base_version": doc["timeline"]["version"]})
+    assert saved.status_code == 200, saved.text
+    # stale version is rejected (no lost edits)
+    assert auth.put(f"{API}/timelines/{tl['id']}", json={"document": doc, "base_version": doc["timeline"]["version"]}).status_code == 409
+    v2 = saved.json()["document"]
+    assert v2["tracks"][0]["clips"][0]["id"] == "11111111-1111-1111-1111-111111111111"  # ids stable across saves
+
+    plan = auth.post(f"{API}/timelines/{tl['id']}/render-plan", json={"export": {"resolution": "3840x2160"}}).json()
+    assert plan["ok"] and plan["plan"]["native_4k"] and plan["plan"]["estimated_size_bytes"] > 0
+
+    job = auth.post(f"{API}/timelines/{tl['id']}/render", json={"export": {"resolution": "3840x2160"}}).json()
+    job = auth.get(f"{API}/renders/{job['id']}").json()
+    assert job["status"] == "completed", job.get("error")
+    assert job["quality_report"]["passed"]
+    checks = {c["check"]: c for c in job["quality_report"]["checks"]}
+    assert checks["resolution"]["detail"].startswith("3840x2160") and checks["frame_rate"]["passed"]
+    assert job["download_url"] and job["subtitles_url"]
+
+    # HD clip in a 4K export must be refused unless explicitly allowed (then labelled)
+    doc = auth.get(f"{API}/timelines/{tl['id']}").json()["document"]
+    doc["tracks"][0]["clips"][1]["media_id"] = hd["id"]
+    auth.put(f"{API}/timelines/{tl['id']}", json={"document": doc, "base_version": doc["timeline"]["version"]})
+    bad = auth.post(f"{API}/timelines/{tl['id']}/render-plan", json={"export": {"resolution": "3840x2160"}}).json()
+    assert not bad["ok"] and bad["native_max"] == "1920x1080"
+    up = auth.post(f"{API}/timelines/{tl['id']}/render-plan",
+                   json={"export": {"resolution": "3840x2160", "allow_upscale": True}}).json()
+    assert up["plan"]["upscaled"] and "UPSCALED" in up["plan"]["label"]
+
+    # .cgproj export -> import into another project re-links media by SHA-256
+    raw = auth.get(f"{API}/timelines/{tl['id']}/cgproj")
+    assert raw.headers["content-disposition"].endswith('.cgproj"')
+    p2 = auth.post(f"{API}/projects", json={"name": "Copy target"}).json()
+    imp = auth.post(f"{API}/projects/{p2['id']}/import-cgproj", files={"file": ("x.cgproj", raw.content, "application/json")})
+    assert imp.status_code == 201, imp.text
+    dup = auth.post(f"{API}/projects/{p['id']}/duplicate").json()
+    assert len(auth.get(f"{API}/projects/{dup['id']}").json()["timelines"]) == 2
+
+    # media used in a timeline cannot be deleted
+    assert auth.delete(f"{API}/media/{uhd['id']}").status_code == 409
+
+
+@needs_ffmpeg
+def test_slog3_sidecar_identification_and_owner_confirmation(auth, tmp_path):
+    clip = make_clip(tmp_path / "C0007.MP4", pix="yuv422p10le")
+    m = upload(auth, clip)
+    xml = tmp_path / "C0007M01.XML"
+    xml.write_text('<?xml version="1.0" encoding="UTF-8"?><NonRealTimeMeta xmlns="urn:schemas-professionalDisc:nonRealTimeMeta:ver.2.20">'
+                   '<Device manufacturer="Sony" modelName="ILCE-7SM3" serialNo="1"/><VideoFrame captureFps="25p" formatFps="25p"/>'
+                   '<AcquisitionRecord><Group name="CameraUnitMetadataSet">'
+                   '<Item name="CaptureGammaEquation" value="s-log3-cine"/><Item name="CaptureColorPrimaries" value="S-Gamut3Cine-SLog3"/>'
+                   '</Group></AcquisitionRecord></NonRealTimeMeta>')
+    upload(auth, xml)
+    got = auth.get(f"{API}/media/{m['id']}").json()
+    assert got["color_profile"] == "slog3_sgamut3cine" and got["color_profile_source"] == "sidecar"
+    assert got["camera"]["model"] == "ILCE-7SM3" and got["bit_depth"] == 10 and got["chroma"] == "422"
+    # owner overrides; invalid profile rejected
+    assert auth.post(f"{API}/media/{m['id']}/color-profile", json={"color_profile": "banana"}).status_code == 400
+    r = auth.post(f"{API}/media/{m['id']}/color-profile", json={"color_profile": "rec709"}).json()
+    assert r["color_profile_source"] == "owner"
+
+
+# --------------------------------------------------------------------------- approvals & publishing gate
+def _owner_id():
+    db = SessionLocal()
+    return db.query(User).filter_by(role="owner").first().id
+
+
+def _connected_youtube():
+    db = SessionLocal()
+    a = SocialAccount(owner_id=_owner_id(), platform="youtube", external_id="UC1", account_name="Coregrow",
+                      status="connected", encrypted_tokens=CredentialVault().encrypt({"access_token": "x"}))
+    db.add(a)
+    db.commit()
+    return a.id
+
+
+def test_approval_gate_blocks_unapproved_and_edited_content(auth):
+    item = auth.post(f"{API}/content", json={"kind": "post", "title": "Launch post", "body": "Hello", "platform": "youtube"}).json()
+    acct = _connected_youtube()
+    r = auth.post(f"{API}/publishing/schedule", json={"content_item_id": item["id"], "social_account_id": acct})
+    assert r.status_code == 403 and "approved" in r.json()["detail"]
+
+    auth.post(f"{API}/content/{item['id']}/submit")
+    ap = auth.get(f"{API}/approvals").json()[0]
+    assert auth.post(f"{API}/approvals/{ap['id']}/decide", json={"decision": "request_changes"}).status_code == 400
+    assert auth.post(f"{API}/approvals/{ap['id']}/decide", json={"decision": "approve"}).json()["status"] == "approved"
+
+    # editing after approval invalidates it
+    auth.patch(f"{API}/content/{item['id']}", json={"body": "Changed after approval"})
+    r = auth.post(f"{API}/publishing/schedule", json={"content_item_id": item["id"], "social_account_id": acct})
+    assert r.status_code == 403 and "changed" in r.json()["detail"]
+
+
+def test_pending_platform_never_pretends(auth):
+    providers = {p["platform"]: p for p in auth.get(f"{API}/social/providers").json()}
+    assert providers["tiktok"]["available"] is False and providers["tiktok"]["requirements"]
+    assert providers["youtube"]["implemented"] is True and providers["youtube"]["configured"] is False
+
+
+def test_publish_failure_is_reported_not_faked(auth):
+    from app.models import Approval, PublishedPost
+    from app.services.jobs import publish_post
+    item = auth.post(f"{API}/content", json={"kind": "post", "title": "T", "platform": "youtube"}).json()
+    auth.post(f"{API}/content/{item['id']}/submit")
+    ap = auth.get(f"{API}/approvals").json()[0]
+    auth.post(f"{API}/approvals/{ap['id']}/decide", json={"decision": "approve"})
+    acct = _connected_youtube()
+    post = auth.post(f"{API}/publishing/schedule", json={"content_item_id": item["id"], "social_account_id": acct}).json()
+    db = SessionLocal()
+    publish_post(db, post["id"])  # no rendered video attached -> must fail with a clear error
+    p = db.get(PublishedPost, post["id"])
+    assert p.status == "failed" and p.platform_post_id is None and "video" in p.error.lower()
+
+
+# --------------------------------------------------------------------------- AI workforce
+def test_ai_task_fails_honestly_without_openai(auth):
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "Research five trending topics"}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "failed" and "OPENAI_API_KEY" in t["error"]
+
+
+def test_ai_orchestration_with_stubbed_model(auth, monkeypatch):
+    """Runs planner + agents end to end with a deterministic model stub (no network)."""
+    def fake(system, user, schema, name="result", web_search=False, images=None):
+        props = schema.get("properties", {})
+        if "steps" in props:
+            return {"data": {"summary": "plan", "steps": [
+                {"key": "s1", "agent": "research", "action": "trending_topics", "params": {"count": 2}, "depends_on": []},
+                {"key": "s2", "agent": "strategist", "action": "video_ideas", "params": {"count": 2}, "depends_on": ["s1"]},
+                {"key": "s3", "agent": "strategist", "action": "scripts", "params": {}, "depends_on": ["s2"]},
+                {"key": "s4", "agent": "publisher", "action": "prepare_posts", "params": {}, "depends_on": ["s3"]}]},
+                "sources": [], "tokens": 10}
+        if "topics" in props:
+            return {"data": {"summary": "s", "topics": [{"title": "AI for SMEs", "why_now": "x", "audience": "y",
+                                                         "evidence": [{"claim": "c", "source_url": "https://example.com", "verified": True}],
+                                                         "content_angles": []}], "assumptions": ["a"]},
+                    "sources": [{"url": "https://example.com", "title": "Ex"}], "tokens": 5}
+        if "ideas" in props:
+            return {"data": {"ideas": [{"title": "Idea 1", "hook": "h", "concept": "c", "format": "short", "platforms": ["tiktok"],
+                                        "length_seconds": 30, "shot_list": [], "why_it_works": "w"}]}, "sources": [], "tokens": 5}
+        if "scripts" in props:
+            return {"data": {"scripts": [{"title": "Script 1", "hook": "h", "scenes": [{"visual": "v", "voiceover": "vo",
+                                                                                          "on_screen_text": "t", "seconds": 3}],
+                                          "call_to_action": "Book a call", "estimated_seconds": 30}]}, "sources": [], "tokens": 5}
+        if "score" in props:
+            return {"data": {"score": 8, "strengths": ["clear"], "risks": []}, "sources": [], "tokens": 2}
+        raise AssertionError(f"unexpected schema {list(props)}")
+
+    monkeypatch.setattr(llm, "complete_json", fake)
+    monkeypatch.setattr(llm, "is_configured", lambda: True)
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "Research topics, create concepts and scripts"}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed", t
+    assert [r["status"] for r in t["runs"]] == ["completed"] * 4
+    approvals = auth.get(f"{API}/approvals").json()
+    assert approvals and approvals[0]["ai_review"]["score"] == 8
+    # nothing was published by the AI
+    assert auth.get(f"{API}/publishing/posts").json() == []
+
+
+def test_failed_step_skips_dependents_and_retry(auth, monkeypatch):
+    calls = {"n": 0}
+
+    def flaky(system, user, schema, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise llm.AIError("rate limited")
+        return {"data": {"summary": "s", "topics": [], "assumptions": []}, "sources": [], "tokens": 1} if "topics" in schema["properties"] \
+            else {"data": {"ideas": []}, "sources": [], "tokens": 1}
+
+    monkeypatch.setattr(llm, "complete_json", flaky)
+    steps = [{"key": "s1", "agent": "research", "action": "trending_topics"},
+             {"key": "s2", "agent": "strategist", "action": "video_ideas", "depends_on": ["s1"]}]
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "direct", "steps": steps}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "failed" and [r["status"] for r in t["runs"]] == ["failed", "skipped"]
+    assert "rate limited" in t["runs"][0]["error"]
+    auth.post(f"{API}/ai/tasks/{t['id']}/retry")
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed"
+
+
+def test_audit_log_records_actions(auth):
+    auth.post(f"{API}/projects", json={"name": "Audited"})
+    actions = [a["action"] for a in auth.get(f"{API}/audit").json()]
+    assert "auth.login" in actions and "project.create" in actions
+
+
+@needs_ffmpeg
+def test_auto_edit_versions_and_slog3_render(auth, tmp_path):
+    """Video Producer auto-edit (no LLM needed) -> editable timelines -> S-Log3 graded render."""
+    p = auth.post(f"{API}/projects", json={"name": "Auto"}).json()
+    ids = [upload(auth, make_clip(tmp_path / f"C000{i}.MP4", seconds=4, tone=300 + i * 100), p["id"])["id"] for i in range(3)]
+    # owner marks the first clip as S-Log3 so the LUT transform path is exercised
+    auth.post(f"{API}/media/{ids[0]}/color-profile", json={"color_profile": "slog3_sgamut3cine"})
+    steps = [{"key": "e", "agent": "video_producer", "action": "auto_edit",
+              "params": {"target_seconds": 8, "style": "smooth", "versions": ["reels_tiktok_shorts"]}}]
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "auto edit", "project_id": p["id"], "steps": steps}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed", t["runs"][0]["error"]
+    tl_ids = t["runs"][0]["output"]["timeline_ids"]
+    assert len(tl_ids) == 2
+    main = auth.get(f"{API}/timelines/{tl_ids[0]}").json()["document"]
+    vids = main["tracks"][0]["clips"]
+    assert len(vids) >= 2 and main["tracks"][0]["transitions"]
+    vertical = auth.get(f"{API}/timelines/{tl_ids[1]}").json()["document"]
+    assert vertical["timeline"]["height"] > vertical["timeline"]["width"]
+    # vertical crop of HD footage is honestly refused as native, suggested lower
+    plan = auth.post(f"{API}/timelines/{tl_ids[1]}/render-plan", json={"export": {"resolution": "source"}}).json()
+    assert not plan["ok"] and "enlarge" in plan["error"]
+    job = auth.post(f"{API}/timelines/{tl_ids[0]}/render", json={"export": {"resolution": "1280x720", "codec": "hevc"}}).json()
+    job = auth.get(f"{API}/renders/{job['id']}").json()
+    assert job["status"] == "completed", job.get("error")
+    assert {c["check"]: c["passed"] for c in job["quality_report"]["checks"]}["codec"]
+    # an approval request can be opened directly from the render
+    item = auth.post(f"{API}/renders/{job['id']}/to-content").json()
+    assert item["status"] == "pending_approval"

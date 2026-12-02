@@ -1,0 +1,393 @@
+"""The native Coregrow project format (.cgproj).
+
+A .cgproj file is a versioned JSON document holding *instructions* — tracks, clips, trims,
+effects, transitions, keyframes, colour grades, captions, audio and export settings — plus
+references (id + SHA-256) to the original media. Media is never embedded or flattened, so
+any decision can be changed and the video re-rendered later.
+
+The database stores the same structure normalised (timelines / timeline_tracks /
+timeline_clips / effects / transitions); this module converts between the two.
+"""
+import uuid
+from typing import Any, Dict, List, Literal, Optional, Tuple
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy.orm import Session
+
+from app.models import Effect, MediaFile, Project, Timeline, TimelineClip, TimelineTrack, TimelineVersion, Transition
+
+FORMAT_VERSION = 2  # v2: graphics/adjustment tracks, solo/hide/groups, linked A/V, speed, audio FX, masks
+EFFECT_TYPES = {"blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "lut", "speed_ramp_note"}
+TRANSITION_TYPES = {"crossfade", "dip_to_black", "dip_to_white"}
+
+
+class Keyframe(BaseModel):
+    t: float = Field(ge=0)  # seconds relative to clip start
+    v: float
+
+
+class Grade(BaseModel):
+    input_profile: Optional[str] = None  # override; otherwise the media file's confirmed profile
+    exposure: float = Field(0, ge=-4, le=4)  # stops
+    temperature: float = Field(0, ge=-100, le=100)
+    tint: float = Field(0, ge=-100, le=100)
+    contrast: float = Field(0, ge=-100, le=100)
+    saturation: float = Field(0, ge=-100, le=100)
+    highlights: float = Field(0, ge=-100, le=100)
+    shadows: float = Field(0, ge=-100, le=100)
+    skin_tone: float = Field(0, ge=-100, le=100)
+    lut_id: Optional[str] = None  # owner LUT from the Brand Library (validated against input profile)
+
+
+class Transform(BaseModel):
+    x: float = 0.0  # pixels offset from centre in output space
+    y: float = 0.0
+    scale: float = Field(1.0, gt=0, le=8)
+    fit: Literal["fit", "fill"] = "fit"  # fit = letterbox/pillarbox, fill = crop to fill frame
+
+
+class TextStyle(BaseModel):
+    font: str = "Inter"
+    size: int = Field(64, ge=8, le=400)
+    color: str = "#FFFFFF"
+    box: bool = False
+    box_color: str = "#000000AA"
+    position: Literal["top", "center", "bottom", "lower_third"] = "lower_third"
+
+
+class EffectDoc(BaseModel):
+    type: str
+    params: Dict[str, Any] = {}
+    enabled: bool = True
+
+    @field_validator("type")
+    @classmethod
+    def known(cls, v):
+        if v not in EFFECT_TYPES:
+            raise ValueError(f"Unknown effect '{v}'")
+        return v
+
+
+class Mask(BaseModel):
+    """Shape mask in clip-frame coordinates (0..1). Rendered as a feathered alpha matte."""
+    shape: Literal["rectangle", "ellipse"] = "rectangle"
+    x: float = Field(0.5, ge=0, le=1)  # centre
+    y: float = Field(0.5, ge=0, le=1)
+    w: float = Field(0.6, gt=0, le=2)
+    h: float = Field(0.6, gt=0, le=2)
+    feather: float = Field(0.02, ge=0, le=0.5)  # fraction of the clip's shorter side
+    invert: bool = False
+
+
+class EQ(BaseModel):
+    low: float = Field(0, ge=-15, le=15)  # dB shelf at 100 Hz
+    mid: float = Field(0, ge=-15, le=15)  # dB bell at 1 kHz
+    high: float = Field(0, ge=-15, le=15)  # dB shelf at 8 kHz
+
+
+class ClipProps(BaseModel):
+    opacity: float = Field(1.0, ge=0, le=1)
+    volume: float = Field(1.0, ge=0, le=4)
+    gain_db: float = Field(0, ge=-24, le=24)
+    eq: EQ = EQ()
+    noise_reduction: float = Field(0, ge=0, le=100)  # 0 = off
+    speed: float = Field(1.0, ge=0.1, le=16)  # <1 slow motion, >1 fast; audio keeps its pitch
+    mask: Optional[Mask] = None
+    fade_in: float = Field(0, ge=0)
+    fade_out: float = Field(0, ge=0)
+    transform: Transform = Transform()
+    grade: Grade = Grade()
+    keyframes: Dict[str, List[Keyframe]] = {}  # volume | x | y
+    text: Optional[str] = None
+    style: TextStyle = TextStyle()
+    label: Optional[str] = None
+
+
+class ClipDoc(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    media_id: Optional[str] = None
+    start: float = Field(ge=0)
+    in_point: float = Field(0, ge=0)
+    out_point: float = Field(gt=0)
+    link: Optional[str] = None  # clips sharing a link id (video + its own audio) move/trim together
+    props: ClipProps = ClipProps()
+    effects: List[EffectDoc] = []
+
+    @property
+    def source_duration(self) -> float:
+        return self.out_point - self.in_point
+
+    @property
+    def duration(self) -> float:
+        """Length on the timeline (source length divided by speed)."""
+        return (self.out_point - self.in_point) / (self.props.speed or 1.0)
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.out_point <= self.in_point:
+            raise ValueError("Clip out point must be after in point")
+        for k in self.props.keyframes:
+            if k not in ("volume", "x", "y"):
+                raise ValueError(f"Keyframes are not supported for '{k}'")
+        return self
+
+
+class TransitionDoc(BaseModel):
+    from_clip: str
+    to_clip: str
+    type: str = "crossfade"
+    duration: float = Field(0.5, gt=0, le=5)
+
+    @field_validator("type")
+    @classmethod
+    def known(cls, v):
+        if v not in TRANSITION_TYPES:
+            raise ValueError(f"Unknown transition '{v}'")
+        return v
+
+
+VISUAL_KINDS = ("video", "graphics")
+MEDIA_KINDS = ("video", "graphics", "audio")
+
+
+class TrackDoc(BaseModel):
+    """Tracks are ordered bottom (index 0) to top. There is no fixed track limit."""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    kind: Literal["video", "audio", "text", "graphics", "adjustment"]
+    name: str = ""
+    muted: bool = False  # audio: silent; visual: same as hidden (kept for v1 files)
+    locked: bool = False
+    hidden: bool = False
+    solo: bool = False
+    group: Optional[str] = None
+    volume: float = Field(1.0, ge=0, le=4)
+    role: Literal["", "dialogue", "music", "sfx"] = ""  # audio tracks: used for ducking
+    duck: bool = False  # audio tracks: lower this track while a dialogue track is speaking
+    duck_amount_db: float = Field(12, ge=3, le=30)
+    clips: List[ClipDoc] = []
+    transitions: List[TransitionDoc] = []
+
+    @model_validator(mode="after")
+    def no_overlap(self):
+        clips = sorted(self.clips, key=lambda c: c.start)
+        tr = {(t.from_clip, t.to_clip): t.duration for t in self.transitions}
+        for a, b in zip(clips, clips[1:]):
+            allowed = tr.get((a.id, b.id), 0.0)
+            if b.start < a.end - allowed - 1e-3:
+                raise ValueError(f"Clips overlap on track '{self.name or self.kind}' at {b.start:.2f}s")
+        if self.kind in ("text", "adjustment") and any(c.media_id for c in self.clips):
+            raise ValueError(f"{self.kind.title()} tracks cannot hold media clips")
+        if self.kind in MEDIA_KINDS and any(not c.media_id for c in self.clips):
+            raise ValueError("Video/graphics/audio clips need a media_id")
+        return self
+
+    @property
+    def visible(self) -> bool:
+        return not (self.hidden or (self.muted and self.kind != "audio"))
+
+
+class Caption(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    text: str
+
+
+class ExportSettings(BaseModel):
+    resolution: Literal["source", "3840x2160", "2560x1440", "1920x1080", "1280x720", "custom"] = "1920x1080"
+    width: Optional[int] = Field(None, ge=128, le=8192)
+    height: Optional[int] = Field(None, ge=128, le=8192)
+    aspect: Literal["16:9", "9:16", "1:1", "4:5", "custom"] = "16:9"
+    fps: Optional[str] = None  # None = timeline fps (which defaults to the source's)
+    codec: Literal["h264", "hevc", "prores"] = "h264"
+    prores_profile: Literal["proxy", "lt", "standard", "hq", "4444"] = "hq"
+    quality: Literal["high", "very_high", "master"] = "very_high"
+    bitrate_mbps: Optional[float] = Field(None, gt=0, le=2000)
+    audio_codec: Literal["aac", "pcm"] = "aac"
+    audio_bitrate_kbps: int = Field(320, ge=96, le=512)
+    allow_upscale: bool = False  # must be explicit; output is then labelled "upscaled"
+    burn_captions: bool = False
+    gpu: Optional[bool] = None
+
+
+class TimelineDoc(BaseModel):
+    name: str = "Main"
+    width: int = Field(1920, ge=128, le=8192)
+    height: int = Field(1080, ge=128, le=8192)
+    fps: str = "25/1"
+    color_space: Literal["rec709"] = "rec709"
+    version: int = 1
+
+    @field_validator("fps")
+    @classmethod
+    def valid_fps(cls, v):
+        from fractions import Fraction
+        f = float(Fraction(v))
+        if not 1 <= f <= 240:
+            raise ValueError("fps out of range")
+        return v
+
+
+class CgProj(BaseModel):
+    format: Literal["cgproj"] = "cgproj"
+    format_version: int = FORMAT_VERSION
+    project: Dict[str, Any] = {}
+    timeline: TimelineDoc = TimelineDoc()
+    tracks: List[TrackDoc] = []
+    captions: List[Caption] = []
+    export: ExportSettings = ExportSettings()
+    media: Dict[str, Dict[str, Any]] = {}  # id -> reference info (filename, sha256, resolution...)
+
+    def duration(self) -> float:
+        return max((c.end for t in self.tracks for c in t.clips), default=0.0)
+
+    def media_ids(self) -> List[str]:
+        return sorted({c.media_id for t in self.tracks for c in t.clips if c.media_id})
+
+
+# --------------------------------------------------------------------------- DB <-> document
+def media_reference(m: MediaFile) -> Dict[str, Any]:
+    return {"filename": m.filename, "sha256": m.sha256, "kind": m.kind, "width": m.width, "height": m.height,
+            "fps": m.fps, "duration_s": m.duration_s, "color_profile": m.color_profile,
+            "color_profile_source": m.color_profile_source, "bit_depth": m.bit_depth, "video_codec": m.video_codec,
+            "has_audio": bool((m.audio or {}).get("codec")) or m.kind == "audio"}
+
+
+def to_document(db: Session, timeline: Timeline) -> CgProj:
+    project = db.get(Project, timeline.project_id)
+    tracks = []
+    for t in timeline.tracks:
+        clips = [ClipDoc(id=c.id, media_id=c.media_file_id, start=c.start, in_point=c.in_point, out_point=c.out_point,
+                         link=c.link_group, props=ClipProps(**(c.properties or {})),
+                         effects=[EffectDoc(type=e.type, params=e.params, enabled=e.enabled) for e in c.effects])
+                 for c in t.clips]
+        trs = [TransitionDoc(from_clip=x.from_clip_id, to_clip=x.to_clip_id, type=x.type, duration=x.duration) for x in t.transitions]
+        st = t.settings or {}
+        tracks.append(TrackDoc(id=t.id, kind=t.kind, name=t.name, muted=t.muted, locked=t.locked, hidden=bool(t.hidden),
+                               solo=bool(t.solo), group=t.group_name, volume=t.volume, role=st.get("role", ""),
+                               duck=bool(st.get("duck")), duck_amount_db=st.get("duck_amount_db", 12),
+                               clips=clips, transitions=trs))
+    doc = CgProj(
+        project={"id": project.id, "name": project.name} if project else {},
+        timeline=TimelineDoc(name=timeline.name, width=timeline.width, height=timeline.height, fps=timeline.fps,
+                             color_space=timeline.color_space, version=timeline.version),
+        tracks=tracks,
+        captions=[Caption(**c) for c in (timeline.captions or [])],
+        export=ExportSettings(**(timeline.export_settings or {})),
+    )
+    ids = doc.media_ids()
+    if ids:
+        for m in db.query(MediaFile).filter(MediaFile.id.in_(ids)).all():
+            doc.media[m.id] = media_reference(m)
+    return doc
+
+
+def _keep_id(value: str) -> str:
+    """Keep client ids stable across saves (so the editor's selection survives) when they are UUIDs."""
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError):
+        return str(uuid.uuid4())
+
+
+class VersionConflict(Exception):
+    pass
+
+
+def validate_media(db: Session, doc: CgProj, owner_id: str) -> Dict[str, MediaFile]:
+    ids = doc.media_ids()
+    found = {m.id: m for m in db.query(MediaFile).filter(MediaFile.id.in_(ids), MediaFile.owner_id == owner_id).all()} if ids else {}
+    missing = [i for i in ids if i not in found]
+    if missing:
+        raise ValueError(f"Unknown media referenced: {', '.join(missing[:5])}")
+    for t in doc.tracks:
+        for c in t.clips:
+            if not c.media_id:
+                continue
+            m = found[c.media_id]
+            if m.duration_s and m.kind in ("video", "audio", "render") and c.out_point > m.duration_s + 0.05:
+                raise ValueError(f"Clip trims past the end of '{m.filename}' ({m.duration_s:.2f}s)")
+            if t.kind == "audio" and m.kind not in ("video", "audio", "render"):
+                raise ValueError(f"'{m.filename}' has no audio")
+            if t.kind == "audio" and m.kind in ("video", "render") and not (m.audio or {}).get("codec"):
+                raise ValueError(f"'{m.filename}' has no audio stream")
+            if t.kind in VISUAL_KINDS and m.kind not in ("video", "image", "render"):
+                raise ValueError(f"'{m.filename}' is not visual media")
+    return found
+
+
+def apply_document(db: Session, timeline: Timeline, doc: CgProj, owner_id: str, expected_version: Optional[int] = None) -> Timeline:
+    """Replace the timeline's contents with the document (single transaction, optimistic lock)."""
+    if expected_version is not None and expected_version != timeline.version:
+        raise VersionConflict(f"Timeline was changed elsewhere (server v{timeline.version}, yours v{expected_version})")
+    validate_media(db, doc, owner_id)
+
+    for t in list(timeline.tracks):
+        db.delete(t)
+    db.flush()
+
+    timeline.name = doc.timeline.name
+    timeline.width, timeline.height, timeline.fps = doc.timeline.width, doc.timeline.height, doc.timeline.fps
+    timeline.captions = [c.model_dump() for c in doc.captions]
+    timeline.export_settings = doc.export.model_dump()
+    timeline.version = (timeline.version or 0) + 1
+
+    id_map: Dict[str, str] = {}
+    for idx, td in enumerate(doc.tracks):
+        track = TimelineTrack(id=_keep_id(td.id), timeline_id=timeline.id, kind=td.kind, index=idx, name=td.name or f"{td.kind.title()} {idx + 1}",
+                              muted=td.muted, locked=td.locked, hidden=td.hidden, solo=td.solo, group_name=td.group,
+                              volume=td.volume,
+                              settings={"role": td.role, "duck": td.duck, "duck_amount_db": td.duck_amount_db})
+        db.add(track)
+        db.flush()
+        for cd in td.clips:
+            clip = TimelineClip(id=_keep_id(cd.id), track_id=track.id, media_file_id=cd.media_id, start=cd.start, in_point=cd.in_point,
+                                out_point=cd.out_point, link_group=_keep_id(cd.link) if cd.link else None,
+                                properties=cd.props.model_dump())
+            db.add(clip)
+            db.flush()
+            id_map[cd.id] = clip.id
+            for order, e in enumerate(cd.effects):
+                db.add(Effect(clip_id=clip.id, type=e.type, params=e.params, enabled=e.enabled, order=order))
+        for tr in td.transitions:
+            if tr.from_clip in id_map and tr.to_clip in id_map:
+                db.add(Transition(track_id=track.id, from_clip_id=id_map[tr.from_clip], to_clip_id=id_map[tr.to_clip],
+                                  type=tr.type, duration=tr.duration))
+    db.flush()
+    db.refresh(timeline)
+    return timeline
+
+
+def default_timeline_settings(media: List[MediaFile]) -> Tuple[int, int, str]:
+    """New timelines inherit resolution and *exact* frame rate from the first video clip."""
+    for m in media:
+        if m.kind == "video" and m.width and m.height and m.fps:
+            return m.width, m.height, m.fps
+    return 1920, 1080, "25/1"
+
+
+KEEP_AUTOSAVES = 50
+KEEP_VERSIONS = 300
+
+
+def snapshot_version(db: Session, timeline: Timeline, reason: str) -> TimelineVersion:
+    """Store the saved document as a version. Autosaves are pruned to the newest KEEP_AUTOSAVES."""
+    db.flush()
+    doc = to_document(db, timeline)
+    v = TimelineVersion(timeline_id=timeline.id, version=timeline.version, reason=reason, document=doc.model_dump(),
+                        summary={"tracks": len(doc.tracks), "clips": sum(len(t.clips) for t in doc.tracks),
+                                 "duration_s": round(doc.duration(), 2),
+                                 "settings": f"{doc.timeline.width}x{doc.timeline.height} @ {doc.timeline.fps}"})
+    db.add(v)
+    db.flush()
+    for kind, keep in (("autosave", KEEP_AUTOSAVES), (None, KEEP_VERSIONS)):
+        q = db.query(TimelineVersion).filter(TimelineVersion.timeline_id == timeline.id)
+        if kind:
+            q = q.filter(TimelineVersion.reason == kind)
+        old = q.order_by(TimelineVersion.created_at.desc()).offset(keep).all()
+        for o in old:
+            db.delete(o)
+    return v

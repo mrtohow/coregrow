@@ -1,0 +1,82 @@
+{
+  "name": "coregrow-ai-desktop",
+  "productName": "Coregrow AI",
+  "version": "1.0.0",
+  "description": "Coregrow AI \u2014 private AI digital workforce, running on your own computer.",
+  "author": "Coregrow",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "node scripts/build.mjs",
+    "dist": "node scripts/build.mjs --package",
+    "fetch-ffmpeg": "node scripts/fetch-ffmpeg.mjs"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "uk.co.coregrow.ai",
+    "productName": "Coregrow AI",
+    "copyright": "Coregrow",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "splash.html",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/backend",
+        "to": "backend"
+      },
+      {
+        "from": "build/web",
+        "to": "web"
+      },
+      {
+        "from": "build/ffmpeg",
+        "to": "ffmpeg"
+      }
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.video",
+      "target": [
+        "dmg"
+      ],
+      "icon": "assets/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "title": "Coregrow AI",
+      "artifactName": "Coregrow-AI-${version}-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "Coregrow-AI-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Coregrow AI",
+      "runAfterFinish": true
+    }
+  }
+}

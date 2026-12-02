@@ -1,0 +1,546 @@
+"""The Coregrow AI workforce: specialised agents and the orchestrator that plans and runs them.
+
+Hard rule: no agent can publish. The Publishing Manager can only *prepare* posts and open
+approval requests; publishing happens through the Publishing service after the owner approves.
+"""
+import hashlib
+import json
+import subprocess
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from app.agents import llm
+from app.config import get_settings
+from app.models import (AgentRun, AITask, AnalyticsRecord, Approval, BrandAsset, ContentCalendarEntry, ContentItem,
+                        MediaFile, Notification, Profile, Project, PublishedPost, Timeline, utcnow)
+from app.services import autoedit, cgproj, design
+from app.services.storage import ensure_local, get_storage
+
+PHILOSOPHY = "We Listen. We Seek the Solution. We Share the Success."
+PLATFORMS = ["youtube", "tiktok", "instagram", "facebook", "linkedin", "x"]
+
+
+# --------------------------------------------------------------------------- context
+class Ctx:
+    def __init__(self, db: Session, task: AITask, run: AgentRun, deps: Dict[str, Dict[str, Any]]):
+        self.db, self.task, self.run, self.deps = db, task, run, deps
+        self.owner_id = task.owner_id
+        self.project_id = task.project_id
+        self.tokens = 0
+
+    def brand(self) -> Dict[str, Any]:
+        prof = self.db.query(Profile).filter_by(user_id=self.owner_id).first()
+        assets = self.db.query(BrandAsset).filter_by(owner_id=self.owner_id).all()
+        colours = {a.name: a.value.get("hex") for a in assets if a.kind == "colour"}
+        voice = [a.value.get("text") for a in assets if a.kind in ("voice", "guideline") and a.value.get("text")]
+        return {"company": prof.company if prof else "Coregrow", "industry": prof.industry if prof else "",
+                "philosophy": PHILOSOPHY, "colours": colours, "voice": voice,
+                "primary": colours.get("Primary") or "#1688FF"}
+
+    def system(self, role: str) -> str:
+        b = self.brand()
+        return (f"You are the {role} in Coregrow AI, the private digital workforce of {b['company']}"
+                f"{' (' + b['industry'] + ')' if b['industry'] else ''}. Company philosophy: {PHILOSOPHY} "
+                f"Brand voice: {'; '.join(b['voice']) or 'confident, warm, plain-spoken UK English'}. "
+                "Be specific and practical. Never invent statistics, quotes or sources; if something is an "
+                "assumption, label it as such.")
+
+    def ask(self, role: str, prompt: str, schema: Dict[str, Any], web: bool = False, images=None) -> Dict[str, Any]:
+        r = llm.complete_json(self.system(role), prompt, schema, name=role.lower().replace(" ", "_"), web_search=web,
+                              images=images)
+        self.tokens += r["tokens"]
+        return r
+
+    def upstream(self) -> str:
+        """Compact text of dependency outputs, to pass work between agents."""
+        if not self.deps:
+            return ""
+        return "\n\nInputs from earlier steps:\n" + json.dumps(
+            {k: v.get("summary_for_next") or v for k, v in self.deps.items()}, default=str)[:12000]
+
+    def content(self, kind: str, title: str, body: str = "", data: Optional[Dict[str, Any]] = None,
+                platform: Optional[str] = None, needs_approval: bool = False, media_file_id: Optional[str] = None) -> ContentItem:
+        item = ContentItem(owner_id=self.owner_id, project_id=self.project_id, ai_task_id=self.task.id, agent_run_id=self.run.id,
+                           kind=kind, title=title[:300], body=body, data=data or {}, platform=platform,
+                           status="draft", media_file_id=media_file_id)
+        self.db.add(item)
+        self.db.flush()
+        if needs_approval:
+            request_approval(self.db, item, self)
+        return item
+
+
+def fingerprint(item: ContentItem) -> str:
+    raw = json.dumps({"t": item.title, "b": item.body, "d": item.data, "m": item.media_file_id, "r": item.render_job_id,
+                      "p": item.platform}, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+REVIEW_SCHEMA = {"type": "object", "properties": {
+    "score": {"type": "integer", "minimum": 0, "maximum": 10},
+    "strengths": {"type": "array", "items": {"type": "string"}},
+    "risks": {"type": "array", "items": {"type": "string"}},
+    "fact_check_needed": {"type": "array", "items": {"type": "string"}},
+    "platform_compliance": {"type": "string"}}, "required": ["score", "strengths", "risks"]}
+
+
+def request_approval(db: Session, item: ContentItem, ctx: Optional[Ctx] = None) -> Approval:
+    """AI CREATES → AI REVIEWS → OWNER REVIEWS. Opens the approval request with an AI self-review."""
+    review: Dict[str, Any] = {}
+    if ctx is not None and llm.is_configured():
+        try:
+            r = ctx.ask("Quality Reviewer",
+                        f"Review this {item.kind} for {item.platform or 'social media'} before the owner sees it. "
+                        f"Check brand voice, clarity, claims that need verification, and platform rules.\n\n"
+                        f"TITLE: {item.title}\n\n{item.body}\n\nDATA: {json.dumps(item.data)[:4000]}", REVIEW_SCHEMA)
+            review = r["data"]
+        except Exception as exc:  # the review is advisory; the owner still decides
+            review = {"error": f"AI review unavailable: {exc}"}
+    item.status = "pending_approval"
+    ap = Approval(content_item_id=item.id, status="pending", ai_review=review, content_fingerprint=fingerprint(item))
+    db.add(ap)
+    db.add(Notification(user_id=item.owner_id, kind="info", title=f"Approval needed: {item.title[:120]}",
+                        body="New content is waiting in the Approval Centre.", link="/approvals"))
+    db.flush()
+    return ap
+
+
+# --------------------------------------------------------------------------- agents
+S = lambda props, req=None: {"type": "object", "properties": props, "required": req or list(props)}  # noqa: E731
+STR = {"type": "string"}
+STRS = {"type": "array", "items": STR}
+
+
+def research_topics(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    n = int(p.get("count", 5))
+    schema = S({"summary": STR, "topics": {"type": "array", "items": S({
+        "title": STR, "why_now": STR, "audience": STR,
+        "evidence": {"type": "array", "items": S({"claim": STR, "source_url": STR, "verified": {"type": "boolean"}})},
+        "content_angles": STRS})}, "assumptions": STRS})
+    r = ctx.ask("Research Agent",
+                f"Research {n} currently trending topics for: {p.get('subject') or ctx.brand()['industry'] or 'the business'}. "
+                f"Audience: {p.get('audience', 'small and medium business owners in the UK')}. Use web search. "
+                "For each topic give evidence; mark a claim verified=true ONLY if it is supported by a source URL you "
+                "actually found. Put anything unsupported in 'assumptions'." + ctx.upstream(), schema, web=True)
+    d = r["data"]
+    d["sources"] = r["sources"]
+    body = d.get("summary", "") + "\n\n" + "\n".join(f"• {t['title']} — {t.get('why_now', '')}" for t in d.get("topics", []))
+    item = ctx.content("research", f"Trend research: {p.get('subject') or 'industry'}", body, d)
+    return {"content_item_ids": [item.id], "summary_for_next": {"topics": [t["title"] for t in d.get("topics", [])],
+                                                                 "details": d.get("topics", [])[:n]}}
+
+
+def analyse_competitors(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    schema = S({"summary": STR, "competitors": {"type": "array", "items": S({
+        "name": STR, "channels": STRS, "content_patterns": STRS, "strengths": STRS, "gaps": STRS, "source_urls": STRS})},
+        "opportunities": STRS, "assumptions": STRS})
+    r = ctx.ask("Research Agent", f"Analyse these competitors' social content: {p.get('competitors') or 'main competitors in our industry'}. "
+                "Cite source URLs; label unverifiable points as assumptions." + ctx.upstream(), schema, web=True)
+    d = r["data"]
+    d["sources"] = r["sources"]
+    item = ctx.content("research", "Competitor analysis", d.get("summary", ""), d)
+    return {"content_item_ids": [item.id], "summary_for_next": {"opportunities": d.get("opportunities", [])}}
+
+
+def video_ideas(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    n = int(p.get("count", 3))
+    schema = S({"ideas": {"type": "array", "items": S({
+        "title": STR, "hook": STR, "concept": STR, "format": STR, "platforms": STRS, "length_seconds": {"type": "integer"},
+        "shot_list": STRS, "why_it_works": STR})}})
+    r = ctx.ask("Content Strategist", f"Create {n} video concepts. {p.get('brief', '')}" + ctx.upstream(), schema)
+    ids, ideas = [], r["data"].get("ideas", [])[:n]
+    for idea in ideas:
+        ids.append(ctx.content("idea", idea["title"], idea.get("concept", ""), idea).id)
+    return {"content_item_ids": ids, "summary_for_next": {"ideas": ideas}}
+
+
+def write_scripts(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    schema = S({"scripts": {"type": "array", "items": S({
+        "title": STR, "hook": STR, "scenes": {"type": "array", "items": S({"visual": STR, "voiceover": STR, "on_screen_text": STR,
+                                                                             "seconds": {"type": "number"}})},
+        "call_to_action": STR, "estimated_seconds": {"type": "number"}})}})
+    r = ctx.ask("Content Strategist", "Write production-ready scripts (hook in the first 2 seconds, scene by scene, "
+                f"with on-screen text and CTA). {p.get('brief', '')}" + ctx.upstream(), schema)
+    ids = []
+    for s in r["data"].get("scripts", []):
+        body = f"HOOK: {s['hook']}\n\n" + "\n\n".join(
+            f"[{i + 1}] ({sc.get('seconds', 0)}s) VISUAL: {sc['visual']}\nVO: {sc['voiceover']}\nTEXT: {sc.get('on_screen_text', '')}"
+            for i, sc in enumerate(s.get("scenes", []))) + f"\n\nCTA: {s.get('call_to_action', '')}"
+        ids.append(ctx.content("script", s["title"], body, s, needs_approval=True).id)
+    return {"content_item_ids": ids, "summary_for_next": {"scripts": [s["title"] for s in r["data"].get("scripts", [])]}}
+
+
+def platform_captions(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    platforms = [x for x in (p.get("platforms") or ["youtube", "instagram", "tiktok", "linkedin"]) if x in PLATFORMS]
+    schema = S({"posts": {"type": "array", "items": S({"platform": STR, "title": STR, "caption": STR, "hashtags": STRS,
+                                                         "description": STR, "notes": STR})}})
+    r = ctx.ask("Content Strategist", f"Write platform-native titles, captions/descriptions and hashtags for: {', '.join(platforms)}. "
+                "Respect each platform's length limits and tone (YouTube title ≤100 chars, Instagram caption ≤2200, "
+                "TikTok ≤2200, LinkedIn professional). " + p.get("brief", "") + ctx.upstream(), schema)
+    ids = []
+    for post in r["data"].get("posts", []):
+        if post["platform"] not in PLATFORMS:
+            continue
+        body = post.get("caption") or post.get("description", "")
+        ids.append(ctx.content("post", post.get("title") or f"{post['platform']} post", body, post, platform=post["platform"]).id)
+    return {"content_item_ids": ids, "summary_for_next": {"posts": len(ids)}}
+
+
+def content_calendar(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    days = int(p.get("days", 14))
+    schema = S({"entries": {"type": "array", "items": S({"day_offset": {"type": "integer"}, "time": STR, "platform": STR,
+                                                           "title": STR, "notes": STR})}, "strategy": STR})
+    r = ctx.ask("Content Strategist", f"Plan a {days}-day content calendar ({p.get('frequency', '3 posts per week')}), times in "
+                f"Europe/London HH:MM. {p.get('brief', '')}" + ctx.upstream(), schema)
+    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    n = 0
+    for e in r["data"].get("entries", []):
+        try:
+            hh, mm = [int(x) for x in e.get("time", "12:00").split(":")[:2]]
+        except ValueError:
+            hh, mm = 12, 0
+        when = start + timedelta(days=max(0, min(int(e["day_offset"]), days)), hours=hh, minutes=mm)
+        ctx.db.add(ContentCalendarEntry(owner_id=ctx.owner_id, title=e["title"][:300], platform=e.get("platform"),
+                                        scheduled_at=when, status="planned", notes=e.get("notes", "")))
+        n += 1
+    item = ctx.content("strategy", f"{days}-day content plan", r["data"].get("strategy", ""), r["data"])
+    return {"content_item_ids": [item.id], "summary_for_next": {"calendar_entries": n}}
+
+
+def design_thumbnails(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    fmt = p.get("format", "youtube_thumbnail")
+    titles = p.get("titles") or [i.get("title") for d in ctx.deps.values() for i in (d.get("summary_for_next", {}).get("ideas") or [])]
+    titles = [t for t in titles if t][: int(p.get("count", 3))] or ["New video"]
+    schema = S({"designs": {"type": "array", "items": S({"title": STR, "headline": STR, "subline": STR, "image_prompt": STR})}})
+    r = ctx.ask("Graphic Designer", "For each video title write a 2–5 word thumbnail headline, a short subline, and a "
+                "photographic background image prompt (no text in the image, high contrast, room on the left for text). "
+                f"Titles: {json.dumps(titles)}", schema)
+    brand = ctx.brand()
+    logo = ctx.db.query(BrandAsset).filter(BrandAsset.owner_id == ctx.owner_id, BrandAsset.kind == "logo",
+                                           BrandAsset.media_file_id.isnot(None)).first()
+    logo_bytes = None
+    if logo:
+        lm = ctx.db.get(MediaFile, logo.media_file_id)
+        if lm and lm.kind == "image":
+            logo_bytes = Path(ensure_local(lm.storage_key, f"brand/{lm.id}")).read_bytes()
+    ids = []
+    size = "1536x1024" if design.FORMATS[fmt][0] >= design.FORMATS[fmt][1] else "1024x1536"
+    for d in r["data"].get("designs", []):
+        bg = llm.generate_image(d["image_prompt"] + ". Photographic, no text, no logos.", size=size)
+        bg_media = _store_bytes(ctx, bg, f"thumb-bg-{d['headline'][:20]}.png")
+        spec = design.thumbnail_template(fmt, d["headline"], d.get("subline", ""), brand, True, bool(logo_bytes))
+        spec["refs"] = {"background": bg_media.id, **({"logo": logo.media_file_id} if logo_bytes else {})}
+        png = design.render(spec, {"background": bg, **({"logo": logo_bytes} if logo_bytes else {})})
+        out = _store_bytes(ctx, png, f"thumbnail-{d['headline'][:30]}.png")
+        ids.append(ctx.content("design", f"Thumbnail: {d['title']}", d["headline"], {"design": spec, "prompt": d["image_prompt"]},
+                               media_file_id=out.id, needs_approval=True).id)
+    return {"content_item_ids": ids, "summary_for_next": {"thumbnails": len(ids)}}
+
+
+def _store_bytes(ctx: Ctx, data: bytes, filename: str) -> MediaFile:
+    from app.services.media import ingest_file
+
+    with tempfile.NamedTemporaryFile(suffix=Path(filename).suffix, delete=False) as fh:
+        fh.write(data)
+        tmp = fh.name
+    try:
+        m = ingest_file(ctx.db, ctx.owner_id, tmp, filename, ctx.project_id, kind_hint="image")
+        from app.services.probe import summarise
+        try:
+            info = summarise(tmp)
+            m.width, m.height = info.get("width"), info.get("height")
+        except Exception:
+            pass
+        m.status = "ready"
+        return m
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _project_media(ctx: Ctx, p: Dict[str, Any]) -> List[MediaFile]:
+    pid = p.get("project_id") or ctx.project_id
+    if not pid:
+        raise ValueError("This step needs a project with uploaded footage (open the AI Command from a project or name one)")
+    ms = ctx.db.query(MediaFile).filter(MediaFile.project_id == pid, MediaFile.owner_id == ctx.owner_id,
+                                        MediaFile.kind == "video").order_by(MediaFile.filename).all()
+    if not ms:
+        raise ValueError("No video footage has been uploaded to this project yet")
+    not_ready = [m.filename for m in ms if m.status != "ready"]
+    if not_ready:
+        raise ValueError(f"Footage still analysing or failed: {', '.join(not_ready[:5])}")
+    return ms
+
+
+def footage_feedback(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    """Professional feedback: measured technical issues + vision critique of keyframes."""
+    ms = _project_media(ctx, p)
+    report = []
+    for m in ms:
+        entry = {"media_id": m.id, "filename": m.filename, "resolution": f"{m.width}x{m.height}", "fps": m.fps,
+                 "colour_profile": m.color_profile, "technical_issues": (m.analysis or {}).get("issues", []),
+                 "score": (m.analysis or {}).get("overall_score")}
+        frames = _keyframes(m, 3)
+        if frames:
+            schema = S({"composition": STR, "framing": STR, "skin_tones": STR, "lighting": STR, "shot_value": STR,
+                        "improvements": {"type": "array", "items": S({"what": STR, "why": STR, "how": STR})}})
+            r = ctx.ask("Video Producer and filmmaking coach",
+                        f"Critique these frames from '{m.filename}' ({m.color_profile}; proxy already converted to Rec.709 "
+                        "if log). Assess composition, framing, lighting, skin tones and shot value. Be concrete.", schema,
+                        images=frames)
+            entry["creative_review"] = r["data"]
+        report.append(entry)
+    body = "\n\n".join(f"{e['filename']} — score {e['score']}\n" + "\n".join(f"• {i['what']} → {i['how_to_fix']}" for i in e["technical_issues"])
+                       for e in report)
+    item = ctx.content("feedback", "Footage feedback report", body, {"clips": report})
+    return {"content_item_ids": [item.id], "summary_for_next": {"clips": [{"file": e["filename"], "score": e["score"]} for e in report]}}
+
+
+def _keyframes(m: MediaFile, n: int) -> List[bytes]:
+    if not m.proxy_key or not m.duration_s:
+        return []
+    src = ensure_local(m.proxy_key, f"proxy/{m.id}")
+    out = []
+    for i in range(n):
+        t = m.duration_s * (i + 1) / (n + 1)
+        r = subprocess.run([get_settings().ffmpeg_path, "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", src,
+                            "-frames:v", "1", "-vf", "scale=768:-2", "-f", "image2", "-c:v", "mjpeg", "-q:v", "5", "-"],
+                           capture_output=True, timeout=60)
+        if r.returncode == 0 and r.stdout:
+            out.append(r.stdout)
+    return out
+
+
+def auto_edit(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    ms = _project_media(ctx, p)
+    music = None
+    beats = None
+    if p.get("music_media_id"):
+        mm = ctx.db.get(MediaFile, p["music_media_id"])
+        if mm and mm.owner_id == ctx.owner_id:
+            music = {"id": mm.id, "duration_s": mm.duration_s}
+            beats = autoedit.detect_beats(ensure_local(mm.storage_key, f"src/{mm.id}"))
+    media = [{"id": m.id, "filename": m.filename, "analysis": m.analysis, "audio": m.audio, "order": i}
+             for i, m in enumerate(ms)]
+    w, h, fps = cgproj.default_timeline_settings(ms)
+    res = autoedit.build_timeline(media, float(p.get("target_seconds", 30)), p.get("style", "smooth"), music, beats, w, h, fps)
+    pid = p.get("project_id") or ctx.project_id
+    tl = Timeline(project_id=pid, name="AI Edit", width=w, height=h, fps=fps)
+    ctx.db.add(tl)
+    ctx.db.flush()
+    cgproj.apply_document(ctx.db, tl, res["document"], ctx.owner_id)
+    created = [tl.id]
+    for v in p.get("versions", []):
+        if v in autoedit.SOCIAL_VERSIONS and v != "youtube":
+            doc = autoedit.social_version(cgproj.to_document(ctx.db, tl), v)
+            t2 = Timeline(project_id=pid, name=doc.timeline.name, width=doc.timeline.width, height=doc.timeline.height, fps=fps)
+            ctx.db.add(t2)
+            ctx.db.flush()
+            cgproj.apply_document(ctx.db, t2, doc, ctx.owner_id)
+            created.append(t2.id)
+    body = (f"{len(res['decisions'])} shots, {res['duration_s']}s" + (f", cut to music at {res['bpm']} BPM" if res["bpm"] else "")
+            + "\nRejected: " + ("; ".join(f"{r['filename']} ({r['reason']})" for r in res["rejected"]) or "none"))
+    item = ctx.content("video", "AI edit ready for review", body, {"timeline_ids": created, **res, "document": None})
+    return {"content_item_ids": [item.id], "timeline_ids": created, "summary_for_next": {"timelines": created}}
+
+
+def generate_captions(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    tl_id = p.get("timeline_id") or next((t for d in ctx.deps.values() for t in d.get("timeline_ids", [])), None)
+    if not tl_id:
+        raise ValueError("No timeline to caption")
+    tl = ctx.db.get(Timeline, tl_id)
+    doc = cgproj.to_document(ctx.db, tl)
+    captions = []
+    for track in doc.tracks:
+        if track.kind != "audio":
+            continue
+        for c in track.clips:
+            m = ctx.db.get(MediaFile, c.media_id)
+            src = ensure_local(m.storage_key, f"src/{m.id}")
+            with tempfile.TemporaryDirectory() as td:
+                wav = str(Path(td) / "a.mp3")
+                subprocess.run([get_settings().ffmpeg_path, "-hide_banner", "-loglevel", "error", "-ss", str(c.in_point), "-t",
+                                str(c.duration), "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", wav], check=True)
+                for seg in llm.transcribe(wav, p.get("language")):
+                    if seg["text"]:
+                        captions.append(cgproj.Caption(start=round(c.start + seg["start"], 3),
+                                                       end=round(c.start + min(seg["end"], c.duration), 3), text=seg["text"]))
+        break  # first audio track = dialogue
+    doc.captions = sorted(captions, key=lambda x: x.start)
+    cgproj.apply_document(ctx.db, tl, doc, ctx.owner_id)
+    return {"timeline_ids": [tl.id], "summary_for_next": {"captions": len(captions)}}
+
+
+def prepare_posts(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    """Opens approval requests for prepared posts. Never publishes."""
+    ids = p.get("content_item_ids") or [i for d in ctx.deps.values() for i in d.get("content_item_ids", [])]
+    items = ctx.db.query(ContentItem).filter(ContentItem.id.in_(ids), ContentItem.owner_id == ctx.owner_id).all() if ids else []
+    opened = []
+    for item in items:
+        if item.kind not in ("post", "video", "design", "script"):
+            continue
+        if not ctx.db.query(Approval).filter_by(content_item_id=item.id, status="pending").first():
+            request_approval(ctx.db, item, ctx)
+            opened.append(item.id)
+    return {"content_item_ids": opened, "summary_for_next": {"awaiting_owner_approval": len(opened)},
+            "note": "Nothing has been published. Approve items in the Approval Centre, then schedule them."}
+
+
+def performance_report(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    from app.api.insights import latest_metrics
+
+    agg = latest_metrics(ctx.db, ctx.owner_id, int(p.get("days", 30)))
+    if not agg:
+        item = ctx.content("report", "Performance report", "No analytics data yet. Connect a social account in Settings and "
+                           "publish approved content; metrics are imported from the platforms' official APIs.", {"rows": 0})
+        return {"content_item_ids": [item.id], "summary_for_next": {"rows": 0}}
+    posts = ctx.db.query(PublishedPost).filter(PublishedPost.status == "published").all()
+    schema = S({"headline": STR, "what_worked": STRS, "what_to_improve": STRS, "next_actions": STRS})
+    r = ctx.ask("Performance Analyst", f"Analyse these measured metrics (do not invent numbers): {json.dumps(agg)}. "
+                f"Published posts: {len(posts)}.", schema)
+    item = ctx.content("report", "Performance report", r["data"]["headline"], {"metrics": agg, **r["data"]})
+    return {"content_item_ids": [item.id], "summary_for_next": {"metrics": agg}}
+
+
+AGENTS: Dict[str, Dict[str, Callable[[Ctx, Dict[str, Any]], Dict[str, Any]]]] = {
+    "research": {"trending_topics": research_topics, "competitor_analysis": analyse_competitors},
+    "strategist": {"video_ideas": video_ideas, "scripts": write_scripts, "captions": platform_captions,
+                   "content_calendar": content_calendar},
+    "designer": {"thumbnails": design_thumbnails},
+    "video_producer": {"footage_feedback": footage_feedback, "auto_edit": auto_edit, "captions": generate_captions},
+    "publisher": {"prepare_posts": prepare_posts},
+    "analyst": {"performance_report": performance_report},
+}
+AGENT_NAMES = {"research": "Research Agent", "strategist": "Content Strategist", "designer": "Graphic Designer",
+               "video_producer": "Video Producer", "publisher": "Publishing Manager", "analyst": "Performance Analyst"}
+
+
+# --------------------------------------------------------------------------- orchestrator
+PLAN_SCHEMA = S({"summary": STR, "steps": {"type": "array", "items": S({
+    "key": STR, "agent": {"type": "string", "enum": list(AGENTS)}, "action": STR, "description": STR,
+    "params": {"type": "object"}, "depends_on": STRS})}})
+
+
+def plan_instruction(db: Session, task: AITask) -> Dict[str, Any]:
+    catalogue = {a: list(acts) for a, acts in AGENTS.items()}
+    dummy = AgentRun(ai_task_id=task.id, step_key="plan", agent="orchestrator", action="plan")
+    ctx = Ctx(db, task, dummy, {})
+    r = ctx.ask("AI Orchestrator", (
+        "Break the owner's instruction into steps for the available agents. Use only these agent/action pairs: "
+        f"{json.dumps(catalogue)}. Use short keys like s1, s2; depends_on lists keys whose output a step needs. "
+        "Typical params: research.trending_topics{subject,count,audience}; strategist.video_ideas{count,brief}; "
+        "strategist.scripts{brief}; strategist.captions{platforms}; strategist.content_calendar{days,frequency}; "
+        "designer.thumbnails{count,format}; video_producer.auto_edit{target_seconds,style,versions}; "
+        "publisher.prepare_posts{} (this only requests owner approval: publishing is never automatic). "
+        f"Project context id: {task.project_id or 'none'}.\n\nINSTRUCTION: {task.instruction}"), PLAN_SCHEMA)
+    return {"plan": validate_plan(r["data"]), "tokens": ctx.tokens}
+
+
+def validate_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
+    steps, seen, errors = [], set(), []
+    for s in plan.get("steps", []):
+        if s.get("agent") not in AGENTS or s.get("action") not in AGENTS[s["agent"]]:
+            errors.append(f"dropped unknown step {s.get('agent')}.{s.get('action')}")
+            continue
+        if s["key"] in seen:
+            errors.append(f"duplicate key {s['key']}")
+            continue
+        seen.add(s["key"])
+        steps.append(s)
+    keys = {s["key"] for s in steps}
+    for s in steps:
+        s["depends_on"] = [d for d in s.get("depends_on", []) if d in keys and d != s["key"]]
+    # cycle check (Kahn)
+    indeg = {s["key"]: len(s["depends_on"]) for s in steps}
+    order, ready = [], [k for k, v in indeg.items() if v == 0]
+    while ready:
+        k = ready.pop(0)
+        order.append(k)
+        for s in steps:
+            if k in s["depends_on"]:
+                indeg[s["key"]] -= 1
+                if indeg[s["key"]] == 0:
+                    ready.append(s["key"])
+    if len(order) != len(steps):
+        raise ValueError("The plan has circular dependencies")
+    by_key = {s["key"]: s for s in steps}
+    return {"summary": plan.get("summary", ""), "steps": [by_key[k] for k in order], "warnings": errors}
+
+
+def create_runs(db: Session, task: AITask, plan: Dict[str, Any]) -> None:
+    for s in plan["steps"]:
+        db.add(AgentRun(ai_task_id=task.id, step_key=s["key"], agent=s["agent"], action=s["action"],
+                        depends_on=s.get("depends_on", []), input={"params": s.get("params") or {}, "description": s.get("description", "")}))
+    db.flush()
+
+
+def execute_task(db: Session, task_id: str) -> AITask:
+    task = db.get(AITask, task_id)
+    if task.status == "planning":
+        try:
+            res = plan_instruction(db, task)
+            task.plan = res["plan"]
+            if not res["plan"]["steps"]:
+                raise ValueError("The instruction could not be mapped to any agent action")
+            create_runs(db, task, res["plan"])
+            task.status = "running"
+            db.commit()
+        except Exception as exc:
+            task.status, task.error = "failed", str(exc)
+            db.add(Notification(user_id=task.owner_id, kind="error", title="AI task could not be planned", body=str(exc)[:500],
+                                link=f"/command?task={task.id}"))
+            db.commit()
+            return task
+    task.status = "running"
+    db.commit()
+    runs = {r.step_key: r for r in task.runs}
+    for key in [s["key"] for s in task.plan.get("steps", [])]:
+        run = runs.get(key)
+        if not run or run.status == "completed":
+            continue
+        blocked = [d for d in run.depends_on if runs[d].status != "completed"]
+        if blocked:
+            run.status, run.error = "skipped", f"Waiting on failed step(s): {', '.join(blocked)}"
+            db.commit()
+            continue
+        run.status, run.started_at, run.error = "running", utcnow(), None
+        run.attempts += 1
+        db.commit()
+        ctx = Ctx(db, task, run, {d: runs[d].output for d in run.depends_on})
+        try:
+            out = AGENTS[run.agent][run.action](ctx, run.input.get("params", {}))
+            run.output, run.status = out, "completed"
+        except Exception as exc:
+            db.rollback()
+            run = db.get(AgentRun, run.id)
+            run.status, run.error = "failed", str(exc)[:2000]
+        run.tokens_used += ctx.tokens
+        run.finished_at = utcnow()
+        db.commit()
+    statuses = [r.status for r in task.runs]
+    task.status = "completed" if all(s == "completed" for s in statuses) else ("failed" if not any(s == "completed" for s in statuses) else "partial")
+    done = sum(1 for s in statuses if s == "completed")
+    task.summary = f"{done}/{len(statuses)} steps completed." + (" Items needing your approval are in the Approval Centre." if done else "")
+    task.error = next((r.error for r in task.runs if r.status == "failed"), None)
+    db.add(Notification(user_id=task.owner_id, kind="success" if task.status == "completed" else "warning",
+                        title=f"AI task {task.status}: {task.instruction[:80]}", body=task.summary, link=f"/command?task={task.id}"))
+    db.commit()
+    return task
+
+
+def reset_failed(db: Session, task: AITask) -> int:
+    n = 0
+    for r in task.runs:
+        if r.status in ("failed", "skipped"):
+            r.status, r.error = "pending", None
+            n += 1
+    if task.status == "failed" and not task.runs:
+        task.status = "planning"
+        n = 1
+    elif n:
+        task.status = "running"
+    db.commit()
+    return n

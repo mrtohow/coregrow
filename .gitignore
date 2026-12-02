@@ -1,0 +1,41 @@
+# ---- secrets and local settings (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---- local data: database, uploaded media, renders, working files
+*.db
+*.db-journal
+backend/storage/
+backend/work/
+*.eml
+
+# ---- Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ---- Node / Next.js
+node_modules/
+frontend/.next/
+frontend/.next-desktop/
+frontend/next-env.d.ts
+*.tsbuildinfo
+
+# ---- desktop build outputs
+desktop/build/
+desktop/dist/
+desktop/vendor/
+desktop/.pyi-work/
+
+# ---- editor / OS / local tools
+.DS_Store
+.claude/settings.local.json
+.idea/
+.vscode/
+.claude/

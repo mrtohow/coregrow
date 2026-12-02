@@ -1,0 +1,108 @@
+"""Thin, honest wrapper around the OpenAI API.
+
+If OPENAI_API_KEY is not configured every call raises `AINotConfigured`; nothing is ever
+faked. Callers surface that error on the task so the owner knows exactly what to set up.
+"""
+import base64
+import json
+from typing import Any, Dict, List, Optional
+
+from app.config import get_settings
+
+
+class AINotConfigured(RuntimeError):
+    pass
+
+
+class AIError(RuntimeError):
+    pass
+
+
+_client = None
+
+
+def client():
+    global _client
+    s = get_settings()
+    if not s.openai_api_key:
+        raise AINotConfigured("OpenAI is not configured. Set OPENAI_API_KEY in the backend environment (Settings → Integrations).")
+    if _client is None:
+        from openai import OpenAI
+
+        _client = OpenAI(api_key=s.openai_api_key, timeout=180, max_retries=2)
+    return _client
+
+
+def is_configured() -> bool:
+    return bool(get_settings().openai_api_key)
+
+
+def _sources(resp) -> List[Dict[str, str]]:
+    out, seen = [], set()
+    for item in getattr(resp, "output", []) or []:
+        for part in getattr(item, "content", []) or []:
+            for ann in getattr(part, "annotations", []) or []:
+                url = getattr(ann, "url", None)
+                if url and url not in seen:
+                    seen.add(url)
+                    out.append({"url": url, "title": getattr(ann, "title", "") or url})
+    return out
+
+
+def complete_json(system: str, user: str, schema: Dict[str, Any], name: str = "result",
+                  web_search: bool = False, images: Optional[List[bytes]] = None) -> Dict[str, Any]:
+    """Structured output via the Responses API. Returns {'data', 'sources', 'tokens'}."""
+    s = get_settings()
+    content: List[Dict[str, Any]] = [{"type": "input_text", "text": user}]
+    for img in images or []:
+        content.append({"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(img).decode()})
+    kwargs: Dict[str, Any] = {
+        "model": s.openai_model,
+        "instructions": system,
+        "input": [{"role": "user", "content": content}],
+        "text": {"format": {"type": "json_schema", "name": name, "schema": schema, "strict": False}},
+    }
+    if web_search and s.openai_web_search:
+        kwargs["tools"] = [{"type": "web_search"}]
+    try:
+        resp = client().responses.create(**kwargs)
+    except AINotConfigured:
+        raise
+    except Exception as exc:  # network, quota, invalid key, model access ...
+        raise AIError(f"OpenAI request failed: {exc}") from exc
+    text = getattr(resp, "output_text", "") or ""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise AIError("The model returned invalid JSON; retry the task") from exc
+    usage = getattr(resp, "usage", None)
+    tokens = int(getattr(usage, "total_tokens", 0) or 0) if usage else 0
+    return {"data": data, "sources": _sources(resp), "tokens": tokens}
+
+
+def generate_image(prompt: str, size: str = "1536x1024") -> bytes:
+    s = get_settings()
+    try:
+        r = client().images.generate(model=s.openai_image_model, prompt=prompt, size=size, n=1)
+    except AINotConfigured:
+        raise
+    except Exception as exc:
+        raise AIError(f"Image generation failed: {exc}") from exc
+    return base64.b64decode(r.data[0].b64_json)
+
+
+def transcribe(audio_path: str, language: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Speech-to-text with segment timestamps (used for captions/subtitles)."""
+    try:
+        with open(audio_path, "rb") as fh:
+            r = client().audio.transcriptions.create(model="whisper-1", file=fh, response_format="verbose_json",
+                                                     timestamp_granularities=["segment"],
+                                                     **({"language": language} if language else {}))
+    except AINotConfigured:
+        raise
+    except Exception as exc:
+        raise AIError(f"Transcription failed: {exc}") from exc
+    segs = getattr(r, "segments", None) or []
+    return [{"start": float(s.start if hasattr(s, "start") else s["start"]),
+             "end": float(s.end if hasattr(s, "end") else s["end"]),
+             "text": (s.text if hasattr(s, "text") else s["text"]).strip()} for s in segs]

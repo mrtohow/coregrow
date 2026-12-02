@@ -1,0 +1,173 @@
+"use client";
+import { CheckCircle2, XCircle } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useMe } from "@/components/AppShell";
+import { Badge, Button, Card, ErrorBox, Input, Label, PageHeader, StatusBadge } from "@/components/ui";
+import { api, useApi } from "@/lib/api";
+import { bytes, when } from "@/lib/format";
+
+const Ok = ({ ok }: { ok: any }) => ok ? <CheckCircle2 className="h-4 w-4 text-emerald-400" /> : <XCircle className="h-4 w-4 text-ink-500" />;
+
+function SettingsInner() {
+  const me = useMe();
+  const params = useSearchParams();
+  const sys = useApi<any>("/system/status");
+  const accounts = useApi<any[]>("/social/accounts");
+  const audit = useApi<any[]>(me?.user.role === "owner" ? "/audit?limit=50" : null);
+  const [profile, setProfile] = useState({ display_name: me?.profile?.display_name || "", company: me?.profile?.company || "", industry: (me?.profile as any)?.industry || "" });
+  const [pw, setPw] = useState({ current_password: "", new_password: "" });
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  return (
+    <>
+      <PageHeader title="Settings" subtitle="Profile, security, integrations and system health." />
+      {params.get("connected") && <p className="mb-4 rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-200">Connected {params.get("connected")}.</p>}
+      {params.get("social_error") && <ErrorBox error={`Could not connect ${params.get("social_error")}. Check notifications for details.`} />}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card title="Profile">
+          <div className="space-y-3">
+            <div><Label>Display name</Label><Input value={profile.display_name} onChange={(e) => setProfile({ ...profile, display_name: e.target.value })} /></div>
+            <div><Label>Company</Label><Input value={profile.company} onChange={(e) => setProfile({ ...profile, company: e.target.value })} /></div>
+            <div><Label hint="agents tailor research and content to this">Industry</Label><Input value={profile.industry} onChange={(e) => setProfile({ ...profile, industry: e.target.value })} /></div>
+            <Button onClick={async () => { try { await api("/auth/profile", { method: "PATCH", json: profile }); setMsg("Profile saved"); } catch (e: any) { setErr(e.message); } }}>Save profile</Button>
+          </div>
+        </Card>
+        <Card title="Password">
+          <div className="space-y-3">
+            <div><Label>Current password</Label><Input type="password" autoComplete="current-password" value={pw.current_password} onChange={(e) => setPw({ ...pw, current_password: e.target.value })} /></div>
+            <div><Label hint="min 12 characters">New password</Label><Input type="password" autoComplete="new-password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} /></div>
+            <Button disabled={pw.new_password.length < 12} onClick={async () => { try { const r = await api("/auth/password", { method: "POST", json: pw }); setMsg(`Password changed. ${r.other_sessions_revoked ? `${r.other_sessions_revoked} other session(s) signed out. ` : ""}A confirmation email was sent.`); setPw({ current_password: "", new_password: "" }); } catch (e: any) { setErr(e.message); } }}>Change password</Button>
+            <p className="text-[11px] text-ink-400">Forgotten it? Sign out and use “Forgot password?” on the sign-in page.</p>
+          </div>
+        </Card>
+        <SecurityCard owner={me?.user.role === "owner"} />
+        {(msg || err) && <div className="lg:col-span-2">{msg && <p className="text-sm text-emerald-300">{msg}</p>}<ErrorBox error={err} /></div>}
+        <Card title="Social accounts">
+          <ul className="space-y-3 text-sm">
+            {sys.data?.social_providers.map((p: any) => {
+              const acc = accounts.data?.filter((a) => a.platform === p.platform) || [];
+              return (
+                <li key={p.platform} className="rounded-lg border border-ink-700 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{p.name}</span>
+                    {p.available ? <Button size="sm" onClick={async () => { try { const r = await api(`/social/${p.platform}/connect`); window.location.href = r.auth_url; } catch (e: any) { setErr(e.message); } }}>Connect</Button>
+                      : <Badge tone={p.implemented ? "amber" : "neutral"}>{p.implemented ? "credentials missing" : "not available yet"}</Badge>}
+                  </div>
+                  {acc.map((a) => (
+                    <div key={a.id} className="mt-2 flex items-center justify-between text-xs"><span>{a.account_name}</span><span className="flex items-center gap-2"><StatusBadge status={a.status} />
+                      {a.status === "connected" && <button className="text-ink-400 hover:text-red-300" onClick={async () => { await api(`/social/accounts/${a.id}`, { method: "DELETE" }); accounts.reload(); }}>Disconnect</button>}</span></div>
+                  ))}
+                  {!p.available && <p className="mt-2 text-[11px] text-ink-400">{p.requirements}</p>}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+        <Card title="System">
+          <ErrorBox error={sys.error} />
+          {sys.data && (
+            <ul className="space-y-2 text-xs">
+              <li className="flex items-center gap-2"><Ok ok={sys.data.ffmpeg} /> FFmpeg: <span className="truncate text-ink-300">{sys.data.ffmpeg || "not found — video features unavailable"}</span></li>
+              <li className="flex items-center gap-2"><Ok ok={sys.data.openai_configured} /> OpenAI: {sys.data.openai_configured ? `configured (${sys.data.openai_model})` : "not configured — set OPENAI_API_KEY"}</li>
+              <li className="flex items-center gap-2"><Ok ok={sys.data.credentials_encryption} /> Credential encryption key {sys.data.credentials_encryption ? "set" : "missing — social accounts cannot be connected"}</li>
+              <li className="flex items-center gap-2"><Ok ok={sys.data.redis !== false} /> Background jobs: {sys.data.background_jobs}{sys.data.redis === false && " (Redis unreachable)"}</li>
+              <li className="flex items-center gap-2"><Ok ok /> Storage: {sys.data.storage.backend} · {bytes(sys.data.storage.used_bytes)} of {bytes(sys.data.storage.quota_bytes)}</li>
+              <li><span className="text-ink-400">Encoders:</span> {Object.entries(sys.data.encoders).filter(([, v]) => v).map(([k]) => k).join(", ") || "none"} {sys.data.gpu_encoding_enabled ? "(GPU enabled)" : ""}</li>
+            </ul>
+          )}
+        </Card>
+        {me?.user.role === "owner" && (
+          <Card title="Audit log" className="lg:col-span-2" pad={false}>
+            <table className="w-full text-xs"><tbody>
+              {audit.data?.map((a) => <tr key={a.id} className="border-b border-ink-800"><td className="px-4 py-1.5 text-ink-400">{when(a.created_at)}</td><td className="font-mono">{a.action}</td><td className="text-ink-400">{a.entity_type || ""}</td><td className="text-ink-400">{a.ip || ""}</td></tr>)}
+            </tbody></table>
+          </Card>
+        )}
+      </div>
+    </>
+  );
+}
+
+function SecurityCard({ owner }: { owner: boolean }) {
+  const me = useApi<any>("/auth/me");
+  const sessions = useApi<any[]>("/auth/sessions");
+  const email = useApi<any>(owner ? "/system/email" : null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const act = async (key: string, fn: () => Promise<string | void>) => {
+    setBusy(key); setErr(null); setMsg(null);
+    try { const m = await fn(); if (m) setMsg(m); } catch (e: any) { setErr(e.message); }
+    setBusy(null);
+  };
+  const e = email.data;
+  return (
+    <Card title="Account security" className="lg:col-span-2">
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="space-y-2 text-sm">
+          <div className="text-xs font-semibold uppercase tracking-wider text-ink-400">Email address</div>
+          <p className="break-all">{me.data?.user.email}</p>
+          {me.data && (me.data.email_verified ? <Badge tone="green">verified</Badge> : <Badge tone="amber">not verified</Badge>)}
+          {me.data && !me.data.email_verified && (
+            <Button size="sm" variant="secondary" loading={busy === "verify"} onClick={() => act("verify", async () => {
+              const r = await api("/auth/verify-email/send", { method: "POST" });
+              return r.already_verified ? "Already verified." : "Verification email sent — open the link in it.";
+            })}>Send verification email</Button>
+          )}
+          <p className="text-[11px] text-ink-400">Change the owner email from the server with <code>python -m app.cli set-owner-email</code>; it then needs verifying again.</p>
+        </div>
+        <div className="space-y-2 text-sm lg:col-span-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-ink-400">Signed-in sessions</span>
+            {(sessions.data?.length || 0) > 1 && <Button size="sm" variant="ghost" loading={busy === "others"} onClick={() => act("others", async () => {
+              const r = await api("/auth/sessions/revoke-others", { method: "POST" }); sessions.reload(); return `${r.revoked} other session(s) signed out.`;
+            })}>Sign out all others</Button>}
+          </div>
+          <ErrorBox error={sessions.error} />
+          <ul className="space-y-1.5">
+            {sessions.data?.map((x) => (
+              <li key={x.id} className="flex items-center gap-2 rounded-lg border border-ink-700 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate" title={x.user_agent || ""}>{(x.user_agent || "Unknown device").slice(0, 80)}</div>
+                  <div className="text-ink-400">{x.ip || "?"} · signed in {when(x.created_at)} · active {when(x.last_seen_at)}</div>
+                </div>
+                {x.current ? <Badge tone="green">this device</Badge> : (
+                  <Button size="sm" variant="ghost" loading={busy === x.id} onClick={() => act(x.id, async () => { await api(`/auth/sessions/${x.id}`, { method: "DELETE" }); sessions.reload(); return "Session signed out."; })}>Sign out</Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+        {owner && (
+          <div className="space-y-2 text-sm lg:col-span-3">
+            <div className="text-xs font-semibold uppercase tracking-wider text-ink-400">Email delivery (password resets, verification)</div>
+            <ErrorBox error={email.error} />
+            {e && (
+              <div className="flex flex-wrap items-start gap-4">
+                <div className="space-y-1 text-xs">
+                  <p className="flex items-center gap-2">
+                    {e.verified_working ? <Badge tone="green">working — last test accepted</Badge> : e.backend === "smtp" ? <Badge tone="amber">configured, not yet proven</Badge> : <Badge tone="amber">{e.backend === "console" ? "development outbox only" : "disabled"}</Badge>}
+                    <span className="text-ink-300">{e.backend === "smtp" ? `${e.host}:${e.port} (${e.security})` : e.note}</span>
+                  </p>
+                  <p className="text-ink-400">From: {e.from || "—"}</p>
+                  {e.last_delivery && <p className="text-ink-400">Last delivery: {when(e.last_delivery.at)} · {e.last_delivery.purpose} · {e.last_delivery.detail}</p>}
+                  {e.last_failure && <p className="text-red-300">Last failure: {when(e.last_failure.at)} · {e.last_failure.detail}</p>}
+                  {!e.verified_working && <p className="text-ink-400">Password-reset emails only reach you once SMTP (or an authorised email API) for your domain is configured on the server and a test succeeds. See docs/DEPLOYMENT.md → Email.</p>}
+                </div>
+                <Button size="sm" variant="secondary" className="ml-auto" disabled={!e.configured} loading={busy === "test"} onClick={() => act("test", async () => {
+                  const r = await api("/system/email/test", { method: "POST" }); email.reload(); return `Test email: ${r.detail}`;
+                })}>Send test email</Button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {msg && <p className="mt-3 text-sm text-emerald-300">{msg}</p>}
+      <ErrorBox error={err} />
+    </Card>
+  );
+}
+
+export default function SettingsPage() { return <Suspense><SettingsInner /></Suspense>; }

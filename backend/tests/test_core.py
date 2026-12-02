@@ -1,0 +1,177 @@
+"""Unit tests: security, colour science, project format, export planning, AI plan validation."""
+import math
+
+import pytest
+
+from app.agents import workforce
+from app.security import CredentialVault, create_access_token, decode_access_token, hash_password, verify_password
+from app.services import cgproj, color, render
+from app.services.cgproj import CgProj, ClipDoc, ClipProps, ExportSettings, TimelineDoc, TrackDoc, Transform, TransitionDoc
+
+
+# --------------------------------------------------------------------------- security
+def test_password_hashing_and_policy():
+    h = hash_password("a-very-long-passphrase")
+    assert verify_password("a-very-long-passphrase", h)
+    assert not verify_password("wrong-passphrase-123", h)
+    with pytest.raises(ValueError):
+        hash_password("short")
+
+
+def test_tokens_and_vault():
+    t = create_access_token("u1", "owner", "s1")
+    assert decode_access_token(t)["sub"] == "u1"
+    assert decode_access_token(t + "x") is None
+    v = CredentialVault()
+    ct = v.encrypt({"access_token": "secret"})
+    assert "secret" not in ct and v.decrypt(ct)["access_token"] == "secret"
+
+
+# --------------------------------------------------------------------------- colour science
+def test_slog3_round_trip_and_mid_grey():
+    # Sony spec: 18% grey = code value 420/1023
+    assert abs(color.linear_to_slog3(0.18) * 1023 - 420) < 0.01
+    for x in (0.0, 0.01, 0.18, 0.9, 4.0):
+        assert abs(color.slog3_to_linear(color.linear_to_slog3(x)) - x) < 1e-6
+
+
+def test_one_stop_in_slog3():
+    # away from the toe offset (+0.01) one stop is a constant ~0.077 code-value step
+    a, b = color.linear_to_slog3(1.8), color.linear_to_slog3(3.6)
+    assert abs((b - a) - color.SLOG3_STOP) < 0.001
+
+
+def test_gamut_matrix_preserves_white():
+    for prof in ("slog3_sgamut3cine", "slog3_sgamut3"):
+        out = color.apply(color.gamut_matrix(prof), (1.0, 1.0, 1.0))
+        assert all(abs(c - 1.0) < 0.003 for c in out), out
+
+
+def test_mid_grey_lands_near_41_ire_in_rec709():
+    # Limited-range input: S-Log3 grey code 420 -> normalised RGB as FFmpeg presents it
+    r = (420 - 64) / 876
+    out = color.transform_pixel((r, r, r), "slog3_sgamut3cine")
+    assert 0.36 < out[0] < 0.46 and abs(out[0] - out[2]) < 0.01
+
+
+def test_exposure_offset_brightens():
+    r = (420 - 64) / 876
+    base = color.transform_pixel((r, r, r), "slog3_sgamut3cine")[1]
+    up = color.transform_pixel((r, r, r), "slog3_sgamut3cine", exposure_stops=1)[1]
+    assert up > base + 0.05
+
+
+def test_lut_refuses_non_log_and_validates(tmp_path):
+    with pytest.raises(ValueError):
+        color.write_cube(str(tmp_path / "x.cube"), "rec709")
+    p = color.write_cube(str(tmp_path / "s.cube"), "slog3_sgamut3cine", size=9)
+    assert color.parse_cube_header(open(p).read())["size"] == 9
+    with pytest.raises(ValueError):
+        color.parse_cube_header("LUT_3D_SIZE 2\n0 0 0\n")
+
+
+# --------------------------------------------------------------------------- project format
+def _media(w, h, fps="25/1", dur=10.0, profile="rec709"):
+    return {"filename": f"{w}x{h}.mp4", "width": w, "height": h, "fps": fps, "duration_s": dur, "color_profile": profile,
+            "kind": "video", "video_codec": "h264"}
+
+
+def _doc(media_w=3840, media_h=2160, res="3840x2160", aspect="16:9", fit="fit", allow=False):
+    return CgProj(project={"name": "T"}, timeline=TimelineDoc(width=3840, height=2160, fps="25/1"),
+                  media={"m": _media(media_w, media_h)},
+                  tracks=[TrackDoc(kind="video", clips=[ClipDoc(media_id="m", start=0, out_point=5,
+                                                                props=ClipProps(transform=Transform(fit=fit)))])],
+                  export=ExportSettings(resolution=res, aspect=aspect, allow_upscale=allow))
+
+
+def test_overlap_validation_and_transitions():
+    a = ClipDoc(id="a", media_id="m", start=0, out_point=4)
+    b = ClipDoc(id="b", media_id="m", start=3.5, out_point=4)
+    with pytest.raises(ValueError):
+        TrackDoc(kind="video", clips=[a, b])
+    TrackDoc(kind="video", clips=[a, b], transitions=[TransitionDoc(from_clip="a", to_clip="b", duration=0.5)])
+    with pytest.raises(ValueError):
+        ClipDoc(media_id="m", start=0, in_point=3, out_point=2)
+    with pytest.raises(ValueError):
+        TransitionDoc(from_clip="a", to_clip="b", type="star_wipe")
+
+
+def test_cgproj_round_trip_json():
+    d = _doc()
+    again = CgProj(**d.model_dump())
+    assert again == d and again.format == "cgproj"
+
+
+# --------------------------------------------------------------------------- resolution honesty
+def test_native_4k_from_4k_source():
+    p = render.plan_export(_doc())
+    assert p["native_4k"] and not p["upscaled"] and p["width"] == 3840 and p["label"].endswith("native 4K UHD")
+
+
+def test_hd_source_refuses_silent_4k():
+    with pytest.raises(render.PlanError) as e:
+        render.plan_export(_doc(1920, 1080))
+    assert "1920x1080" in str(e.value)
+
+
+def test_hd_source_exports_hd_without_upscale():
+    p = render.plan_export(_doc(1920, 1080, res="1920x1080"))
+    assert not p["upscaled"] and (p["width"], p["height"]) == (1920, 1080)
+
+
+def test_explicit_upscale_is_labelled():
+    p = render.plan_export(_doc(1920, 1080, allow=True))
+    assert p["upscaled"] and not p["native_4k"] and "UPSCALED" in p["label"]
+
+
+def test_vertical_crop_from_4k_is_not_native_4k():
+    # 9:16 2160x3840 filled from a 16:9 4K source needs 1.78x enlargement
+    with pytest.raises(render.PlanError):
+        render.plan_export(_doc(res="3840x2160", aspect="9:16", fit="fill"))
+    p = render.plan_export(_doc(res="1280x720", aspect="9:16", fit="fill"))
+    assert (p["width"], p["height"]) == (720, 1280) and not p["upscaled"]
+
+
+def test_size_estimate_scales_with_resolution():
+    p4 = render.plan_export(_doc())
+    phd = render.plan_export(_doc(res="1920x1080"))
+    assert p4["estimated_size_bytes"] > 2 * phd["estimated_size_bytes"] > 0
+
+
+def test_passthrough_only_for_untouched_single_clip():
+    d = _doc()
+    d.media["m"]["duration_s"] = 5.0
+    assert render.plan_export(d)["passthrough"]
+    d.tracks[0].clips[0].props.grade.contrast = 10
+    assert not render.plan_export(d)["passthrough"]
+
+
+def test_keyframe_expression():
+    e = render._kf_expr([{"t": 0, "v": 0}, {"t": 2, "v": 1}], "t", 0)
+    t = 1.0  # noqa: F841
+    py = e.replace("if(", "_if(").replace("lt(", "_lt(")
+    val = eval(py, {"_if": lambda c, a, b: a if c else b, "_lt": lambda a, b: a < b, "t": 1.0})
+    assert math.isclose(val, 0.5)
+
+
+# --------------------------------------------------------------------------- AI orchestration
+def test_plan_validation_drops_unknown_and_orders():
+    plan = workforce.validate_plan({"steps": [
+        {"key": "s2", "agent": "strategist", "action": "video_ideas", "depends_on": ["s1"]},
+        {"key": "s1", "agent": "research", "action": "trending_topics", "depends_on": []},
+        {"key": "s3", "agent": "publisher", "action": "publish_now", "depends_on": []},
+    ]})
+    assert [s["key"] for s in plan["steps"]] == ["s1", "s2"]
+    assert any("publish_now" in w for w in plan["warnings"])
+
+
+def test_plan_rejects_cycles():
+    with pytest.raises(ValueError):
+        workforce.validate_plan({"steps": [
+            {"key": "a", "agent": "research", "action": "trending_topics", "depends_on": ["b"]},
+            {"key": "b", "agent": "strategist", "action": "video_ideas", "depends_on": ["a"]}]})
+
+
+def test_no_agent_can_publish():
+    actions = {a for acts in workforce.AGENTS.values() for a in acts}
+    assert not any("publish" in a and a != "prepare_posts" for a in actions)

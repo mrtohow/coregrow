@@ -1,0 +1,456 @@
+"use client";
+import {
+  ArrowLeft, Captions, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, Redo2, Save, Scissors, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { API_URL, api, useApi } from "@/lib/api";
+import {
+  addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
+  duplicateClip, findClip, linkClips, linkedIds, normalise, pasteClips, splitClip, unlink,
+} from "@/lib/cgproj";
+import { TaskView, useAgentRun } from "../TaskView";
+import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
+import { ExportPanel } from "./ExportPanel";
+import { Inspector } from "./Inspector";
+import { MediaPanel } from "./MediaPanel";
+import { Preview } from "./Preview";
+import { Timeline } from "./Timeline";
+
+const HISTORY = 200;
+/** Compare documents ignoring the server version counter (undo can bring back an older one). */
+const sig = (d: Doc | null) => (d ? JSON.stringify({ ...d, timeline: { ...d.timeline, version: 0 } }) : "");
+const recoveryKey = (tid: string) => `cg-recovery:${tid}`;
+
+export function Editor({ projectId }: { projectId: string }) {
+  const project = useApi<any>(`/projects/${projectId}`);
+  const mediaQ = useApi<any[]>(`/media?project_id=${projectId}`, { poll: (d) => (d?.some((m) => ["uploaded", "analysing"].includes(m.status)) ? 3000 : 20000) });
+  const brand = useApi<any[]>("/brand");
+  const perf = useApi<any>("/system/performance");
+  const [timelineId, setTimelineId] = useState<string | null>(null);
+  const [doc, setDoc] = useState<Doc | null>(null);
+  const [past, setPast] = useState<Doc[]>([]);
+  const [future, setFuture] = useState<Doc[]>([]);
+  const [saved, setSaved] = useState<Doc | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
+  const [playhead, setPlayhead] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [zoom, setZoom] = useState(40);
+  const [snapOn, setSnapOn] = useState(true);
+  const [audioMode, setAudioModeState] = useState<AudioMode>("linked");
+  const [clipboard, setClipboard] = useState<ClipboardItem[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<{ at: Date; auto: boolean } | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [recovery, setRecovery] = useState<{ doc: Doc; at: number } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [showExport, setShowExport] = useState(false);
+  const [showVersions, setShowVersions] = useState(false);
+  const [panel, setPanel] = useState<"media" | "ai" | "captions">("media");
+  const agent = useAgentRun();
+  const dragStart = useRef<Doc | null>(null);
+  const versionRef = useRef(0);  // last version the server confirmed
+  const savingRef = useRef(false);
+
+  const media = useMemo(() => Object.fromEntries((mediaQ.data || []).map((m) => [m.id, m])), [mediaQ.data]);
+  const luts = (brand.data || []).filter((b) => b.kind === "lut");
+  const docSig = useMemo(() => sig(doc), [doc]);
+  const savedSig = useMemo(() => sig(saved), [saved]);
+  const dirty = !!doc && !!saved && docSig !== savedSig;
+  const fpsNum = doc ? (() => { const [a, b] = doc.timeline.fps.split("/").map(Number); return b ? a / b : a; })() : 25;
+  const autosaveSeconds: number = perf.data?.autosave_seconds ?? 15;
+
+  useEffect(() => {
+    const v = localStorage.getItem("cg-audio-mode") as AudioMode | null;
+    if (v === "linked" || v === "separate" || v === "video_only") setAudioModeState(v);
+  }, []);
+  const setAudioMode = (v: AudioMode) => { setAudioModeState(v); localStorage.setItem("cg-audio-mode", v); };
+
+  // choose a timeline
+  useEffect(() => {
+    if (!project.data || timelineId) return;
+    const t = project.data.timelines?.[0];
+    if (t) setTimelineId(t.id);
+  }, [project.data, timelineId]);
+
+  const load = useCallback(async (id: string) => {
+    try {
+      const r = await api(`/timelines/${id}`);
+      const d = normalise(r.document);
+      versionRef.current = d.timeline.version;
+      setDoc(d); setSaved(d); setPast([]); setFuture([]); setSelected(null); setSelectedTrack(null); setConflict(false); setSavedAt(null);
+      // crash recovery: unsaved edits kept in this browser for this exact server version
+      try {
+        const raw = localStorage.getItem(recoveryKey(id));
+        const rec = raw ? JSON.parse(raw) : null;
+        if (rec?.doc?.timeline?.version === d.timeline.version && sig(rec.doc) !== sig(d)) setRecovery({ doc: normalise(rec.doc), at: rec.at });
+        else { localStorage.removeItem(recoveryKey(id)); setRecovery(null); }
+      } catch { setRecovery(null); }
+    } catch (e: any) { setErr(e.message); }
+  }, []);
+  useEffect(() => { if (timelineId) load(timelineId); }, [timelineId, load]);
+
+  const docRef = useRef<Doc | null>(null);
+  docRef.current = doc;
+  /** commit=false: live preview during a drag; the drag's start state becomes one undo step on commit. */
+  const change = useCallback((next: Doc, commit = true) => {
+    const cur = docRef.current;
+    if (!cur) return;
+    if (!commit) {
+      if (!dragStart.current) dragStart.current = cur;
+      docRef.current = next;
+      setDoc(next);
+      return;
+    }
+    const base = dragStart.current || cur;
+    dragStart.current = null;
+    if (base !== next) {
+      setPast((p) => [...p.slice(-HISTORY), base]);
+      setFuture([]);
+    }
+    docRef.current = next;
+    setDoc(next);
+  }, []);
+
+  const undo = () => { if (!past.length || !doc) return; setFuture((f) => [doc, ...f]); setDoc(past[past.length - 1]); setPast(past.slice(0, -1)); };
+  const redo = () => { if (!future.length || !doc) return; setPast((p) => [...p, doc]); setDoc(future[0]); setFuture(future.slice(1)); };
+
+  const save = useCallback(async (reason: "manual" | "autosave" = "manual") => {
+    const cur = docRef.current;
+    if (!cur || !timelineId || savingRef.current) return;
+    savingRef.current = true; setSaving(true);
+    if (reason === "manual") setErr(null);
+    try {
+      const body = { ...cur, timeline: { ...cur.timeline, version: versionRef.current } };
+      const r = await api(`/timelines/${timelineId}`, { method: "PUT", json: { document: body, base_version: versionRef.current, reason } });
+      const nd = normalise(r.document);
+      versionRef.current = nd.timeline.version;
+      setSaved(nd);
+      // edits made while the request was in flight stay; only the version moves on
+      const now = docRef.current!;
+      const next = now === cur ? nd : { ...now, timeline: { ...now.timeline, version: nd.timeline.version } };
+      docRef.current = next; setDoc(next);
+      setSavedAt({ at: new Date(r.saved_at || Date.now()), auto: reason === "autosave" });
+      localStorage.removeItem(recoveryKey(timelineId));
+    } catch (e: any) {
+      if (e.status === 409) { setConflict(true); setErr("This timeline was changed elsewhere (another tab or device). Autosave is paused; your edits are kept in this browser. Reload to get the latest version."); }
+      else setErr((reason === "autosave" ? "Autosave failed: " : "") + e.message);
+      if (reason === "manual") throw e;
+    } finally { savingRef.current = false; setSaving(false); }
+  }, [timelineId]);
+
+  // keep unsaved edits in this browser so a crash or closed tab can be recovered
+  useEffect(() => {
+    if (!timelineId || !doc || recovery) return;
+    const h = setTimeout(() => {
+      if (dirty) localStorage.setItem(recoveryKey(timelineId), JSON.stringify({ doc: { ...doc, timeline: { ...doc.timeline, version: versionRef.current } }, at: Date.now() }));
+      else localStorage.removeItem(recoveryKey(timelineId));
+    }, 800);
+    return () => clearTimeout(h);
+  }, [docSig, dirty, timelineId, recovery]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // autosave
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    if (!timelineId || conflict || recovery) return;
+    const h = setInterval(() => {
+      if (dirtyRef.current && !savingRef.current && !dragStart.current) save("autosave").catch(() => {});
+    }, Math.max(5, autosaveSeconds) * 1000);
+    return () => clearInterval(h);
+  }, [timelineId, conflict, recovery, autosaveSeconds, save]);
+
+  useEffect(() => { if (!toast) return; const h = setTimeout(() => setToast(null), 7000); return () => clearTimeout(h); }, [toast]);
+
+  /** Media dropped or added: tracks are created automatically; the first video sets the sequence. */
+  const placeMedia = useCallback((mediaId: string, at: number | null, trackId: string | null) => {
+    const m = media[mediaId];
+    const cur = docRef.current;
+    if (!m || !cur) return;
+    if (m.status !== "ready") { setToast(`${m.filename} is still being analysed — add it when it is ready.`); return; }
+    const auto = autoSequence(cur, m);
+    const next = at === null ? addMedia(auto.doc, m, playhead, audioMode) : dropMedia(auto.doc, m, at, { trackId: trackId ?? undefined, audio: audioMode });
+    change(next);
+    const created = next.tracks.length - cur.tracks.length;
+    const parts = [];
+    if (auto.changed) parts.push(`Sequence set from ${m.filename}: ${m.width}×${m.height} · ${m.fps} fps (change it in the inspector)`);
+    if (created > 0) parts.push(`${created} track${created > 1 ? "s" : ""} created`);
+    if (m.kind === "video" && !m.audio?.codec) parts.push("this clip has no audio");
+    if (parts.length) setToast(parts.join(" · "));
+  }, [media, playhead, audioMode, change]);
+
+  // keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+      else if (mod && k === "s") { e.preventDefault(); save().catch(() => {}); }
+      else if (mod && k === "c" && selected && doc) { e.preventDefault(); setClipboard(copyClips(doc, [selected])); setToast("Copied"); }
+      else if (mod && k === "x" && selected && doc) { e.preventDefault(); setClipboard(copyClips(doc, [selected])); change(deleteClip(doc, selected)); setSelected(null); }
+      else if (mod && k === "v" && clipboard.length && doc) { e.preventDefault(); change(pasteClips(doc, clipboard, playhead)); }
+      else if (mod && k === "d" && selected && doc) { e.preventDefault(); change(duplicateClip(doc, selected)); }
+      else if (mod && k === "l" && selected && doc) { e.preventDefault(); toggleLink(); }
+      else if (mod) return;
+      else if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p); }
+      else if (k === "s" && selected && doc) change(splitClip(doc, selected, playhead));
+      else if (k === "n") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
+      else if ((e.key === "Delete" || e.key === "Backspace") && selected && doc) { change(deleteClip(doc, selected, e.shiftKey)); setSelected(null); }
+      else if (e.key === "ArrowLeft") setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / fpsNum)));
+      else if (e.key === "ArrowRight") setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / fpsNum));
+      else if (e.key === "Home") setPlayhead(0);
+      else if (e.key === "End" && doc) setPlayhead(docDuration(doc));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  // warn before leaving with unsaved edits
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [dirty]);
+  // stop at the end
+  useEffect(() => { if (doc && playing && playhead > docDuration(doc) + 0.5) setPlaying(false); }, [playhead, playing, doc]);
+
+  /** ⌘L: unlink a linked clip, or re-link picture and sound of the same media that start together. */
+  function toggleLink() {
+    if (!doc || !selected) return;
+    const f = findClip(doc, selected);
+    if (!f) return;
+    if (f.clip.link) { change(unlink(doc, selected)); setToast("Unlinked — picture and sound now move independently"); return; }
+    const partners = doc.tracks.flatMap((t) => t.clips).filter((c) => c.id !== selected && c.media_id && c.media_id === f.clip.media_id && Math.abs(c.start - f.clip.start) < 1e-3 && !c.link);
+    if (!partners.length) { setToast("Nothing to link: needs the same media starting at the same time on another track"); return; }
+    change(linkClips(doc, [selected, ...partners.map((c) => c.id)]));
+    setToast("Linked");
+  }
+
+  if (project.error) return <div className="p-6"><ErrorBox error={project.error} /></div>;
+  if (!project.data) return <div className="p-6"><Loading label="Opening project" /></div>;
+
+  async function newTimeline() {
+    const r = await api(`/projects/${projectId}/timelines`, { method: "POST", json: { name: `Edit ${(project.data.timelines?.length || 0) + 1}` } });
+    await project.reload(); setTimelineId(r.id);
+  }
+  async function importCg(file: File) {
+    const fd = new FormData(); fd.append("file", file);
+    const res = await fetch(`${API_URL}/projects/${projectId}/import-cgproj`, { method: "POST", body: fd, credentials: "include" });
+    const body = await res.json();
+    if (!res.ok) { setErr(body.detail || "Import failed"); return; }
+    await project.reload(); setTimelineId(body.id);
+  }
+  function restored(d: Doc) {
+    const nd = normalise(d);
+    versionRef.current = nd.timeline.version;
+    change(nd); setSaved(nd); setConflict(false); setErr(null);
+    if (timelineId) localStorage.removeItem(recoveryKey(timelineId));
+  }
+  const status = saving ? "Saving…" : conflict ? "Conflict" : dirty ? "Unsaved" : savedAt ? `${savedAt.auto ? "Autosaved" : "Saved"} ${savedAt.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "Saved";
+
+  return (
+    <div className="flex h-[calc(100vh-3.5rem)] flex-col">
+      {/* toolbar */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-ink-700 bg-ink-900 px-3 py-2">
+        <Link href="/video" className="rounded p-1.5 hover:bg-ink-700" aria-label="Back to projects"><ArrowLeft className="h-4 w-4" /></Link>
+        <span className="mr-2 max-w-[200px] truncate text-sm font-semibold">{project.data.name}</span>
+        <Select className="h-8 !w-auto py-0 text-xs" value={timelineId || ""} aria-label="Timeline" onChange={(e) => {
+          if (dirty && !confirm("Discard unsaved changes?")) return;
+          setTimelineId(e.target.value);
+        }}>
+          {project.data.timelines?.map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.width}×{t.height}</option>)}
+        </Select>
+        <Button size="sm" variant="ghost" onClick={newTimeline} title="New timeline"><Plus className="h-3.5 w-3.5" /></Button>
+        <div className="mx-1 h-5 w-px bg-ink-700" />
+        <Button size="sm" variant="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)"><Undo2 className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)"><Redo2 className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(splitClip(doc, selected, playhead))} title="Split at playhead (S)"><Scissors className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(duplicateClip(doc, selected))} title="Duplicate (⌘D) · copy ⌘C · paste ⌘V"><Copy className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => { if (doc && selected) { change(deleteClip(doc, selected)); setSelected(null); } }} title="Delete (Del, ⇧Del ripple)"><Trash2 className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!doc} onClick={() => doc && change(addText(doc, playhead))} title="Add title"><Type className="h-4 w-4" /></Button>
+        <Select className="h-8 !w-auto py-0 text-xs" value="" aria-label="Add track" onChange={(e) => {
+          const v = e.target.value;
+          if (!doc || !v) return;
+          change(v === "adjustment_clip" ? addAdjustment(doc, playhead) : addTrack(doc, v as any));
+        }}>
+          <option value="">+ Track</option>
+          <option value="video">Video track</option><option value="audio">Audio track</option><option value="text">Text / subtitle track</option>
+          <option value="graphics">Graphics / overlay track</option><option value="adjustment">Effects track (adjustment)</option>
+          <option value="adjustment_clip">Adjustment layer at playhead</option>
+        </Select>
+        <Select className="h-8 !w-auto py-0 text-xs" value={audioMode} aria-label="Embedded audio" title="What happens to a video's own audio when you add it"
+          onChange={(e) => setAudioMode(e.target.value as AudioMode)}>
+          <option value="linked">Video audio: attached</option><option value="separate">Video audio: separate clip</option><option value="video_only">Video audio: leave out</option>
+        </Select>
+        <div className="mx-1 h-5 w-px bg-ink-700" />
+        <Button size="sm" variant={snapOn ? "secondary" : "ghost"} onClick={() => setSnapOn(!snapOn)} title="Magnetic snapping (N)" aria-pressed={snapOn}><Magnet className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" onClick={() => setZoom((z) => Math.max(4, z / 1.5))} aria-label="Zoom out"><ZoomOut className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" onClick={() => setZoom((z) => Math.min(400, z * 1.5))} aria-label="Zoom in"><ZoomIn className="h-4 w-4" /></Button>
+        <div className="ml-auto flex items-center gap-2">
+          <span className={`flex items-center gap-1 text-[11px] ${conflict ? "text-red-300" : dirty ? "text-amber-300" : "text-ink-400"}`} title={`Autosave every ${autosaveSeconds}s`} aria-live="polite">
+            <Clock className="h-3 w-3" />{status}
+          </span>
+          <Button size="sm" variant="ghost" onClick={() => setShowVersions(true)} title="Version history" disabled={!timelineId}><History className="h-4 w-4" /></Button>
+          <a className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" href={timelineId ? `${API_URL}/timelines/${timelineId}/cgproj` : "#"} title="Download .cgproj (backup)"><Download className="h-3.5 w-3.5" /> .cgproj</a>
+          <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" title="Import / restore a .cgproj"><FileUp className="h-3.5 w-3.5" /> Import
+            <input type="file" accept=".cgproj,application/json" className="hidden" onChange={(e) => e.target.files?.[0] && importCg(e.target.files[0])} /></label>
+          <Button size="sm" variant="secondary" loading={saving} disabled={!dirty || conflict} onClick={() => save().catch(() => {})}><Save className="h-3.5 w-3.5" /> Save</Button>
+          <Button size="sm" disabled={!doc || !docDuration(doc)} onClick={() => setShowExport(true)}><Upload className="h-3.5 w-3.5" /> Export</Button>
+        </div>
+      </div>
+      {err && <div className="px-3 pt-2"><ErrorBox error={err} onRetry={conflict && timelineId ? () => load(timelineId) : () => setErr(null)} /></div>}
+      {recovery && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-amber-700 bg-amber-950/60 px-3 py-2 text-xs text-amber-100">
+          <span>Unsaved changes from {new Date(recovery.at).toLocaleString()} were found in this browser (the editor closed before they were saved).</span>
+          <Button size="sm" onClick={() => { change(recovery.doc); setRecovery(null); setToast("Recovered — save to keep them"); }}>Recover changes</Button>
+          <Button size="sm" variant="ghost" onClick={() => { if (timelineId) localStorage.removeItem(recoveryKey(timelineId)); setRecovery(null); }}>Discard</Button>
+        </div>
+      )}
+
+      {!timelineId ? (
+        <div className="p-6"><Button onClick={newTimeline}>Create a timeline</Button></div>
+      ) : !doc ? <div className="p-6"><Loading label="Loading timeline" /></div> : (
+        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(200px,40%)] lg:grid-cols-[300px_minmax(0,1fr)_300px]">
+          {/* left panel */}
+          <aside className="row-span-1 hidden min-h-0 flex-col border-r border-ink-700 bg-ink-900 lg:flex">
+            <div className="flex border-b border-ink-700 text-xs">
+              {(["media", "ai", "captions"] as const).map((p) => (
+                <button key={p} onClick={() => setPanel(p)} className={`flex-1 py-2 capitalize ${panel === p ? "border-b-2 border-brand-500 text-ink-50" : "text-ink-300"}`}>{p === "ai" ? "AI editor" : p}</button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {panel === "media" && <MediaPanel projectId={projectId} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />}
+              {panel === "ai" && (
+                <div className="space-y-3 p-3 text-xs">
+                  <p className="text-ink-300">The AI analyses every clip (exposure, focus, shake, audio), drops unusable shots and builds an editable timeline. Nothing is final until you say so.</p>
+                  <AutoEditForm busy={agent.busy} media={mediaQ.data || []} onRun={(params) => agent.run("Auto edit", [{ key: "edit", agent: "video_producer", action: "auto_edit", params }], projectId)} />
+                  <Button size="sm" variant="secondary" className="w-full" loading={agent.busy} onClick={() => agent.run("Footage feedback", [{ key: "fb", agent: "video_producer", action: "footage_feedback", params: {} }], projectId)}>Professional feedback report</Button>
+                  <Button size="sm" variant="secondary" className="w-full" loading={agent.busy} onClick={() => agent.run("Generate captions", [{ key: "cap", agent: "video_producer", action: "captions", params: { timeline_id: timelineId } }], projectId)}><Captions className="h-3.5 w-3.5" /> Generate captions</Button>
+                  <ErrorBox error={agent.error} />
+                  {agent.taskId && <TaskView taskId={agent.taskId} />}
+                  {agent.taskId && <Button size="sm" variant="ghost" onClick={async () => { await project.reload(); if (timelineId) load(timelineId); }}>Refresh timelines</Button>}
+                </div>
+              )}
+              {panel === "captions" && <CaptionsPanel doc={doc} playhead={playhead} onChange={change} />}
+            </div>
+          </aside>
+          {/* preview */}
+          <section className="relative flex min-h-0 flex-col bg-black">
+            <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} /></div>
+            <div className="flex items-center justify-center gap-3 border-t border-ink-800 bg-ink-900 py-1.5">
+              <Button size="sm" variant="ghost" onClick={() => setPlayhead(0)} aria-label="Go to start">|◀</Button>
+              <Button size="sm" variant="secondary" onClick={() => setPlaying(!playing)} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
+              <span className="font-mono text-xs text-ink-300">{playhead.toFixed(2)}s / {docDuration(doc).toFixed(2)}s · {doc.timeline.width}×{doc.timeline.height} · {doc.timeline.fps}</span>
+            </div>
+            {toast && (
+              <div role="status" className="absolute bottom-12 left-1/2 z-40 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-lg border border-ink-600 bg-ink-850 px-3 py-2 text-xs text-ink-100 shadow-lg">
+                {toast}<button aria-label="Dismiss" onClick={() => setToast(null)}><X className="h-3 w-3 text-ink-400" /></button>
+              </div>
+            )}
+          </section>
+          {/* inspector */}
+          <aside className="hidden min-h-0 overflow-y-auto border-l border-ink-700 bg-ink-900 lg:block">
+            <Inspector doc={doc} clipId={selected} trackId={selectedTrack} media={media} luts={luts} playhead={playhead} onChange={(d) => change(d)} onSelectTrack={setSelectedTrack} />
+          </aside>
+          {/* timeline */}
+          <div className="col-span-full min-h-0 border-t border-ink-700">
+            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} fpsNum={fpsNum} snapOn={snapOn}
+              onChange={change} onSelect={(id) => { setSelected(id); if (id) setSelectedTrack(null); }}
+              onSelectTrack={(id) => { setSelectedTrack(id); setSelected(null); }}
+              onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid) => placeMedia(id, at, tid)} />
+          </div>
+          <div className="col-span-full border-t border-ink-700 p-3 text-xs text-ink-300 lg:hidden">The full editor needs a wider screen. On tablet/mobile you can preview, play and export; use a desktop for detailed editing.</div>
+        </div>
+      )}
+      {showExport && doc && timelineId && (
+        <ExportPanel doc={doc} timelineId={timelineId} projectId={projectId} dirty={dirty} onClose={() => setShowExport(false)} onSaveFirst={() => save()} />
+      )}
+      {showVersions && timelineId && (
+        <VersionsPanel timelineId={timelineId} dirty={dirty} onClose={() => setShowVersions(false)} onRestored={(d) => { restored(d); setShowVersions(false); setToast("Version restored (saved as a new version)"); }} />
+      )}
+    </div>
+  );
+}
+
+function VersionsPanel({ timelineId, dirty, onClose, onRestored }: { timelineId: string; dirty: boolean; onClose: () => void; onRestored: (d: Doc) => void }) {
+  const q = useApi<any[]>(`/timelines/${timelineId}/versions`);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const label: Record<string, string> = { manual: "Saved", autosave: "Autosave", restore: "Restored", import: "Imported", create: "Created" };
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/50" onClick={onClose}>
+      <div role="dialog" aria-label="Version history" className="h-full w-full max-w-sm overflow-y-auto border-l border-ink-700 bg-ink-900 p-4" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">Version history</h2><button aria-label="Close" onClick={onClose}><X className="h-4 w-4" /></button></div>
+        <p className="mb-3 text-[11px] text-ink-400">Every save and autosave keeps a snapshot on the server. Restoring creates a new version, so nothing is lost. Download a .cgproj for an offline backup.</p>
+        {dirty && <p className="mb-3 text-[11px] text-amber-300">You have unsaved changes. Restoring replaces them.</p>}
+        <ErrorBox error={err || q.error} />
+        {!q.data ? <Loading label="Loading versions" /> : (
+          <ul className="space-y-2">
+            {q.data.map((v, i) => (
+              <li key={v.id} className="rounded-lg border border-ink-700 p-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium">v{v.version} · {label[v.reason] || v.reason}{i === 0 && <span className="ml-1 text-emerald-300">(current)</span>}</span>
+                  <span className="text-[10px] text-ink-400">{new Date(v.created_at + (String(v.created_at).endsWith("Z") || String(v.created_at).includes("+") ? "" : "Z")).toLocaleString()}</span>
+                </div>
+                {v.summary && <p className="mt-1 text-[11px] text-ink-400">{typeof v.summary === "string" ? v.summary : `${v.summary.tracks ?? "?"} tracks · ${v.summary.clips ?? "?"} clips · ${Number(v.summary.duration_s ?? 0).toFixed(1)}s`}</p>}
+                {i > 0 && <Button size="sm" variant="secondary" className="mt-2" loading={busy === v.id} onClick={async () => {
+                  if (dirty && !confirm("Replace your unsaved changes with this version?")) return;
+                  setBusy(v.id); setErr(null);
+                  try { const r = await api(`/timelines/${timelineId}/versions/${v.id}/restore`, { method: "POST" }); onRestored(r.document); }
+                  catch (e: any) { setErr(e.message); } finally { setBusy(null); }
+                }}>Restore this version</Button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AutoEditForm({ busy, media, onRun }: { busy: boolean; media: any[]; onRun: (p: any) => void }) {
+  const [target, setTarget] = useState(30);
+  const [style, setStyle] = useState("smooth");
+  const [music, setMusic] = useState("");
+  const [vertical, setVertical] = useState(true);
+  const [square, setSquare] = useState(false);
+  return (
+    <div className="space-y-2 rounded-lg border border-ink-700 p-3">
+      <label className="block">Target length (s)<input type="number" min={5} max={600} className="mt-1 w-full rounded border border-ink-600 bg-ink-900 px-2 py-1" value={target} onChange={(e) => setTarget(Number(e.target.value))} /></label>
+      <label className="block">Style<Select className="mt-1 h-8 py-0 text-xs" value={style} onChange={(e) => setStyle(e.target.value)}><option value="smooth">Smooth (crossfades)</option><option value="cuts">Straight cuts</option></Select></label>
+      <label className="block">Music (cuts sync to the beat)<Select className="mt-1 h-8 py-0 text-xs" value={music} onChange={(e) => setMusic(e.target.value)}>
+        <option value="">No music</option>{media.filter((m) => m.kind === "audio" && m.status === "ready").map((m) => <option key={m.id} value={m.id}>{m.filename}</option>)}
+      </Select></label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={vertical} onChange={(e) => setVertical(e.target.checked)} /> 9:16 version (Reels / TikTok / Shorts)</label>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={square} onChange={(e) => setSquare(e.target.checked)} /> 1:1 version</label>
+      <Button size="sm" className="w-full" loading={busy} onClick={() => onRun({ target_seconds: target, style, music_media_id: music || null,
+        versions: [vertical && "reels_tiktok_shorts", square && "square_feed"].filter(Boolean) })}><Sparkles className="h-3.5 w-3.5" /> Build AI edit</Button>
+    </div>
+  );
+}
+
+function CaptionsPanel({ doc, playhead, onChange }: { doc: Doc; playhead: number; onChange: (d: Doc) => void }) {
+  const [text, setText] = useState("");
+  const set = (caps: Doc["captions"]) => onChange({ ...doc, captions: [...caps].sort((a, b) => a.start - b.start) });
+  return (
+    <div className="space-y-3 p-3 text-xs">
+      <Textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Caption text" className="min-h-[60px]" />
+      <Button size="sm" disabled={!text.trim()} onClick={() => { set([...doc.captions, { start: Number(playhead.toFixed(2)), end: Number((playhead + 2.5).toFixed(2)), text }]); setText(""); }}>Add at playhead</Button>
+      <ul className="space-y-2">
+        {doc.captions.map((c, i) => (
+          <li key={i} className="rounded border border-ink-700 p-2">
+            <div className="mb-1 flex gap-1">
+              <input aria-label="Start" type="number" step={0.1} className="w-16 rounded bg-ink-800 px-1" value={c.start} onChange={(e) => set(doc.captions.map((x, j) => (j === i ? { ...x, start: Number(e.target.value) } : x)))} />
+              <input aria-label="End" type="number" step={0.1} className="w-16 rounded bg-ink-800 px-1" value={c.end} onChange={(e) => set(doc.captions.map((x, j) => (j === i ? { ...x, end: Number(e.target.value) } : x)))} />
+              <button className="ml-auto text-ink-400" aria-label="Delete caption" onClick={() => set(doc.captions.filter((_, j) => j !== i))}><Trash2 className="h-3.5 w-3.5" /></button>
+            </div>
+            <input aria-label="Caption" className="w-full rounded bg-ink-800 px-1" value={c.text} onChange={(e) => set(doc.captions.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -1,0 +1,508 @@
+// Coregrow native project format (.cgproj v2) — mirrors backend/app/services/cgproj.py.
+// Pure, immutable editing operations used by the Video Editor (unit tested in tests/).
+
+export type Keyframe = { t: number; v: number };
+export type Grade = {
+  input_profile?: string | null; exposure: number; temperature: number; tint: number; contrast: number;
+  saturation: number; highlights: number; shadows: number; skin_tone: number; lut_id?: string | null;
+};
+export type Mask = { shape: "rectangle" | "ellipse"; x: number; y: number; w: number; h: number; feather: number; invert: boolean };
+export type ClipProps = {
+  opacity: number; volume: number; fade_in: number; fade_out: number;
+  gain_db: number; eq: { low: number; mid: number; high: number }; noise_reduction: number; speed: number; mask: Mask | null;
+  transform: { x: number; y: number; scale: number; fit: "fit" | "fill" };
+  grade: Grade; keyframes: Record<string, Keyframe[]>; text?: string | null;
+  style: { font: string; size: number; color: string; box: boolean; box_color: string; position: "top" | "center" | "bottom" | "lower_third" };
+  label?: string | null;
+};
+export type Effect = { type: string; params: Record<string, any>; enabled: boolean };
+export type Clip = { id: string; media_id: string | null; start: number; in_point: number; out_point: number; link?: string | null; props: ClipProps; effects: Effect[] };
+export type Transition = { from_clip: string; to_clip: string; type: string; duration: number };
+export type TrackKind = "video" | "audio" | "text" | "graphics" | "adjustment";
+export type Track = {
+  id: string; kind: TrackKind; name: string; muted: boolean; locked: boolean; hidden?: boolean; solo?: boolean;
+  group?: string | null; volume: number; role?: "" | "dialogue" | "music" | "sfx"; duck?: boolean; duck_amount_db?: number;
+  clips: Clip[]; transitions: Transition[];
+};
+export type Caption = { start: number; end: number; text: string };
+export type ExportSettings = {
+  resolution: string; width?: number | null; height?: number | null; aspect: string; fps?: string | null; codec: "h264" | "hevc" | "prores";
+  prores_profile: string; quality: string; bitrate_mbps?: number | null; audio_codec: string; audio_bitrate_kbps: number;
+  allow_upscale: boolean; burn_captions: boolean; gpu?: boolean | null;
+};
+export type Doc = {
+  format: "cgproj"; format_version: number; project: Record<string, any>;
+  timeline: { name: string; width: number; height: number; fps: string; color_space: string; version: number };
+  tracks: Track[]; captions: Caption[]; export: ExportSettings; media: Record<string, any>;
+};
+export type MediaLike = { id: string; kind: string; duration_s?: number | null; audio?: any; width?: number | null; height?: number | null; fps?: string | null; filename?: string };
+export type AudioMode = "linked" | "separate" | "video_only";
+
+export const uid = () =>
+  (globalThis.crypto?.randomUUID?.() ?? "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)));
+
+export const VISUAL: TrackKind[] = ["video", "graphics"];
+export const speedOf = (c: Clip) => c.props?.speed || 1;
+/** Length on the timeline (source length ÷ speed). */
+export const dur = (c: Clip) => (c.out_point - c.in_point) / speedOf(c);
+export const end = (c: Clip) => c.start + dur(c);
+export const docDuration = (d: Doc) => Math.max(0, ...d.tracks.flatMap((t) => t.clips.map(end)));
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+
+export function defaultProps(): ClipProps {
+  return {
+    opacity: 1, volume: 1, fade_in: 0, fade_out: 0, gain_db: 0, eq: { low: 0, mid: 0, high: 0 }, noise_reduction: 0, speed: 1, mask: null,
+    transform: { x: 0, y: 0, scale: 1, fit: "fit" },
+    grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, input_profile: null, lut_id: null },
+    keyframes: {}, text: null, style: { font: "Inter", size: 64, color: "#FFFFFF", box: false, box_color: "#000000AA", position: "lower_third" }, label: null,
+  };
+}
+
+const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+
+function mapTrack(d: Doc, trackId: string, fn: (t: Track) => Track): Doc {
+  return { ...d, tracks: d.tracks.map((t) => (t.id === trackId ? fn(t) : t)) };
+}
+
+/** Tracks a clip of `kind` may live on (video and graphics are interchangeable picture tracks). */
+export function compatible(trackKind: TrackKind, clipKind: TrackKind): boolean {
+  return trackKind === clipKind || (VISUAL.includes(trackKind) && VISUAL.includes(clipKind));
+}
+
+/** Earliest gap on a track at or after `at` that fits `length` seconds. */
+export function findSlot(t: Track, at: number, length: number, ignore?: string | string[]): number {
+  const ign = Array.isArray(ignore) ? ignore : ignore ? [ignore] : [];
+  const clips = t.clips.filter((c) => !ign.includes(c.id)).sort((a, b) => a.start - b.start);
+  let pos = Math.max(0, at);
+  for (const c of clips) {
+    if (pos + length <= c.start + 1e-6) return pos;
+    if (pos < end(c)) pos = end(c);
+  }
+  return pos;
+}
+
+export function fits(t: Track, start: number, length: number, ignore?: string | string[]): boolean {
+  const ign = Array.isArray(ignore) ? ignore : ignore ? [ignore] : [];
+  const allowed = (id: string) => t.transitions.filter((x) => x.from_clip === id || x.to_clip === id).reduce((m, x) => Math.max(m, x.duration), 0);
+  return start >= 0 && t.clips.every((c) => ign.includes(c.id) || start + length <= c.start + allowed(c.id) + 1e-6 || start >= end(c) - allowed(c.id) - 1e-6);
+}
+
+// --------------------------------------------------------------------------- tracks
+const PREFIX: Record<TrackKind, string> = { video: "V", audio: "A", text: "T", graphics: "G", adjustment: "FX" };
+
+export function newTrack(d: Doc, kind: TrackKind, name?: string): Track {
+  const n = d.tracks.filter((t) => t.kind === kind).length + 1;
+  return { id: uid(), kind, name: name || `${PREFIX[kind]}${n}`, muted: false, locked: false, hidden: false, solo: false, group: null,
+    volume: 1, role: "", duck: false, duck_amount_db: 12, clips: [], transitions: [] };
+}
+
+/** Add a track. Picture/text/adjustment tracks go on top of the picture stack; audio tracks go last. */
+export function addTrack(d: Doc, kind: TrackKind, name?: string): Doc {
+  const t = newTrack(d, kind, name);
+  if (kind === "audio") return { ...d, tracks: [...d.tracks, t] };
+  const firstAudio = d.tracks.findIndex((x) => x.kind === "audio");
+  const at = firstAudio < 0 ? d.tracks.length : firstAudio;
+  return { ...d, tracks: [...d.tracks.slice(0, at), t, ...d.tracks.slice(at)] };
+}
+
+function addTrackGetId(d: Doc, kind: TrackKind): [Doc, string] {
+  const nd = addTrack(d, kind);
+  const fresh = nd.tracks.find((t) => !d.tracks.some((o) => o.id === t.id))!;
+  return [nd, fresh.id];
+}
+
+export function ensureTrack(d: Doc, kind: TrackKind): [Doc, string] {
+  const t = d.tracks.find((x) => x.kind === kind);
+  if (t) return [d, t.id];
+  return addTrackGetId(d, kind);
+}
+
+/** First unlocked compatible track with room at exactly `at`, else a brand-new track. */
+function trackWithRoom(d: Doc, kind: TrackKind, at: number, length: number, prefer?: string): [Doc, string] {
+  const order = [...d.tracks].sort((a, b) => (a.id === prefer ? -1 : b.id === prefer ? 1 : 0));
+  for (const t of order) {
+    if (compatible(t.kind, kind) && !t.locked && fits(t, at, length)) return [d, t.id];
+  }
+  return addTrackGetId(d, kind);
+}
+
+export function updateTrack(d: Doc, trackId: string, patch: Partial<Track>): Doc {
+  return mapTrack(d, trackId, (t) => ({ ...t, ...patch }));
+}
+
+/** Apply a change to every track in a group (or just the one track when it has no group). */
+export function updateGroup(d: Doc, trackId: string, patch: Partial<Track>): Doc {
+  const t = d.tracks.find((x) => x.id === trackId);
+  if (!t) return d;
+  if (!t.group) return updateTrack(d, trackId, patch);
+  return { ...d, tracks: d.tracks.map((x) => (x.group === t.group ? { ...x, ...patch } : x)) };
+}
+
+export function moveTrack(d: Doc, trackId: string, dir: -1 | 1): Doc {
+  const i = d.tracks.findIndex((t) => t.id === trackId);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= d.tracks.length) return d;
+  const tracks = [...d.tracks];
+  [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+  return { ...d, tracks };
+}
+
+export function removeTrack(d: Doc, trackId: string): Doc {
+  const t = d.tracks.find((x) => x.id === trackId);
+  if (!t || t.clips.length) return d; // never silently delete clips
+  return { ...d, tracks: d.tracks.filter((x) => x.id !== trackId) };
+}
+
+// --------------------------------------------------------------------------- media
+function mediaLength(m: MediaLike) {
+  return m.kind === "image" ? 5 : Math.max(0.1, m.duration_s || 5);
+}
+export const hasAudio = (m: MediaLike) => m.kind === "audio" || ((m.kind === "video" || m.kind === "render") && !!m.audio?.codec);
+
+/**
+ * Drop media onto the timeline (drag and drop). Tracks are created automatically:
+ * - video/image: onto the target track if it has room at `at`, else the first picture track that does,
+ *   else a new video track. Embedded audio is placed on an audio track at the *same* start (sync):
+ *   "linked" moves/trims with the picture, "separate" is independent, "video_only" leaves it out.
+ * - audio file: onto the target audio track if it has room, else a new audio track.
+ */
+export function dropMedia(d: Doc, m: MediaLike, at: number, opts: { trackId?: string; audio?: AudioMode } = {}): Doc {
+  let doc = clone(d);
+  const length = mediaLength(m);
+  const start = Math.max(0, at);
+  const target = doc.tracks.find((t) => t.id === opts.trackId);
+  if (m.kind === "audio") {
+    let tid: string;
+    if (target && target.kind === "audio" && !target.locked && fits(target, start, length)) tid = target.id;
+    else [doc, tid] = addTrackGetId(doc, "audio");
+    return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, mkClip(m.id, start, length)] }));
+  }
+  if (!["video", "image", "render"].includes(m.kind)) return d;
+  let vt: string;
+  const prefer = target && VISUAL.includes(target.kind) ? target.id : undefined;
+  [doc, vt] = trackWithRoom(doc, "video", start, length, prefer);
+  const mode = opts.audio || "linked";
+  const link = hasAudio(m) && mode === "linked" ? uid() : null;
+  doc = mapTrack(doc, vt, (t) => ({ ...t, clips: [...t.clips, { ...mkClip(m.id, start, length), link }] }));
+  if (hasAudio(m) && mode !== "video_only") {
+    let at2: string;
+    [doc, at2] = trackWithRoom(doc, "audio", start, length);
+    doc = mapTrack(doc, at2, (t) => ({ ...t, clips: [...t.clips, { ...mkClip(m.id, start, length), link }] }));
+  }
+  return doc;
+}
+
+function mkClip(mediaId: string, start: number, length: number): Clip {
+  return { id: uid(), media_id: mediaId, start, in_point: 0, out_point: length, link: null, props: defaultProps(), effects: [] };
+}
+
+/** Insert at the playhead from the media panel's + button: next free slot on the first track (V1/A1). */
+export function addMedia(d: Doc, m: MediaLike, at: number, audio: AudioMode = "linked"): Doc {
+  let doc = clone(d);
+  const length = mediaLength(m);
+  if (m.kind === "audio") {
+    let tid: string;
+    [doc, tid] = ensureTrack(doc, "audio");
+    const s = findSlot(doc.tracks.find((t) => t.id === tid)!, at, length);
+    return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, mkClip(m.id, s, length)] }));
+  }
+  if (!["video", "image", "render"].includes(m.kind)) return d;
+  let vt: string;
+  [doc, vt] = ensureTrack(doc, "video");
+  let start = findSlot(doc.tracks.find((t) => t.id === vt)!, at, length);
+  const withAudio = hasAudio(m) && audio !== "video_only";
+  if (withAudio) {
+    const a = doc.tracks.find((t) => t.kind === "audio");
+    // keep picture and sound in sync: find a start free on both tracks
+    for (let i = 0; i < 1000 && a && !fits(a, start, length); i++) {
+      start = findSlot(doc.tracks.find((t) => t.id === vt)!, Math.max(start + 0.001, findSlot(a, start, length)), length);
+    }
+  }
+  const link = withAudio && audio === "linked" ? uid() : null;
+  doc = mapTrack(doc, vt, (t) => ({ ...t, clips: [...t.clips, { ...mkClip(m.id, start, length), link }] }));
+  if (withAudio) {
+    let at2: string;
+    [doc, at2] = ensureTrack(doc, "audio");
+    doc = mapTrack(doc, at2, (t) => ({ ...t, clips: [...t.clips, { ...mkClip(m.id, start, length), link }] }));
+  }
+  return doc;
+}
+
+/** First video added to an empty timeline sets the sequence (resolution + exact frame rate). */
+export function autoSequence(d: Doc, m: MediaLike): { doc: Doc; changed: boolean } {
+  const empty = d.tracks.every((t) => t.clips.length === 0);
+  if (!empty || m.kind !== "video" || !m.width || !m.height || !m.fps) return { doc: d, changed: false };
+  const same = d.timeline.width === m.width && d.timeline.height === m.height && d.timeline.fps === m.fps;
+  if (same) return { doc: d, changed: false };
+  return { doc: { ...d, timeline: { ...d.timeline, width: m.width, height: m.height, fps: m.fps } }, changed: true };
+}
+
+export function addText(d: Doc, at: number, text = "New title"): Doc {
+  let [doc, tid] = ensureTrack(clone(d), "text");
+  const track = doc.tracks.find((t) => t.id === tid)!;
+  const start = findSlot(track, at, 3);
+  return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, { id: uid(), media_id: null, start, in_point: 0, out_point: 3, link: null, props: { ...defaultProps(), text }, effects: [] }] }));
+}
+
+/** An adjustment-layer clip: its grade/effects apply to every track below it for its duration. */
+export function addAdjustment(d: Doc, at: number, length = 5): Doc {
+  let [doc, tid] = ensureTrack(clone(d), "adjustment");
+  const track = doc.tracks.find((t) => t.id === tid)!;
+  const start = findSlot(track, at, length);
+  return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, { id: uid(), media_id: null, start, in_point: 0, out_point: length, link: null, props: { ...defaultProps(), label: "Adjustment" }, effects: [] }] }));
+}
+
+// --------------------------------------------------------------------------- clips
+export function findClip(d: Doc, clipId: string): { track: Track; clip: Clip } | null {
+  for (const t of d.tracks) for (const c of t.clips) if (c.id === clipId) return { track: t, clip: c };
+  return null;
+}
+
+/** The clip plus every clip linked to it (its own audio/video). */
+export function linkedIds(d: Doc, clipId: string): string[] {
+  const f = findClip(d, clipId);
+  if (!f || !f.clip.link) return [clipId];
+  return d.tracks.flatMap((t) => t.clips.filter((c) => c.link === f.clip.link).map((c) => c.id));
+}
+
+export function updateClip(d: Doc, clipId: string, fn: (c: Clip) => Clip): Doc {
+  return { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (c.id === clipId ? fn(c) : c)) })) };
+}
+
+export function unlink(d: Doc, clipId: string): Doc {
+  const ids = linkedIds(d, clipId);
+  return { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (ids.includes(c.id) ? { ...c, link: null } : c)) })) };
+}
+
+/** Link clips (e.g. re-attach audio to its picture). They then move and trim together. */
+export function linkClips(d: Doc, ids: string[]): Doc {
+  if (ids.length < 2) return d;
+  const link = uid();
+  return { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (ids.includes(c.id) ? { ...c, link } : c)) })) };
+}
+
+/** Move a clip in time (and optionally to another compatible track). Linked clips move by the same amount. Refuses overlaps. */
+export function moveClip(d: Doc, clipId: string, start: number, toTrackId?: string): Doc {
+  const f = findClip(d, clipId);
+  if (!f) return d;
+  const target = d.tracks.find((t) => t.id === (toTrackId || f.track.id));
+  if (!target || !compatible(target.kind, f.track.kind) || target.locked || f.track.locked) return d;
+  const s = Math.max(0, start);
+  const delta = s - f.clip.start;
+  const group = linkedIds(d, clipId);
+  // every linked partner must fit at its shifted position on its own track
+  for (const id of group) {
+    if (id === clipId) continue;
+    const p = findClip(d, id)!;
+    if (p.track.locked || p.clip.start + delta < 0 || !fits(p.track, p.clip.start + delta, dur(p.clip), group)) return d;
+  }
+  if (!fits(target, s, dur(f.clip), group)) return d;
+  let out: Doc = {
+    ...d,
+    tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (group.includes(c.id) && c.id !== clipId ? { ...c, start: c.start + delta } : c)) })),
+  };
+  if (target.id === f.track.id) return updateClip(out, clipId, (c) => ({ ...c, start: s }));
+  const moved = { ...f.clip, start: s };
+  return {
+    ...out,
+    tracks: out.tracks.map((t) => t.id === f.track.id
+      ? { ...t, clips: t.clips.filter((c) => c.id !== clipId), transitions: t.transitions.filter((x) => x.from_clip !== clipId && x.to_clip !== clipId) }
+      : t.id === target.id ? { ...t, clips: [...t.clips, moved] } : t),
+  };
+}
+
+function trimOne(c: Clip, edge: "in" | "out", delta: number, maxOut?: number | null): Clip {
+  const min = 0.1;
+  const sp = speedOf(c);
+  if (edge === "in") {
+    // delta is in timeline seconds; source moves delta × speed
+    const dd = Math.max(-c.in_point / sp, Math.min(delta, dur(c) - min));
+    const dd2 = Math.max(dd, -c.start);
+    return { ...c, in_point: c.in_point + dd2 * sp, start: c.start + dd2 };
+  }
+  let out = Math.max(c.in_point + min * sp, c.out_point + delta * sp);
+  if (c.media_id && maxOut) out = Math.min(out, maxOut);
+  return { ...c, out_point: out };
+}
+
+/** Trim the left or right edge (linked clips trim together). Respects source bounds (`maxOut` = media duration). */
+export function trimClip(d: Doc, clipId: string, edge: "in" | "out", delta: number, maxOut?: number | null): Doc {
+  const f = findClip(d, clipId);
+  if (!f || f.track.locked) return d;
+  const group = linkedIds(d, clipId);
+  const next = trimOne(f.clip, edge, delta, maxOut);
+  const applied = edge === "in" ? next.start - f.clip.start : dur(next) - dur(f.clip);
+  let out = d;
+  for (const id of group) {
+    const p = findClip(out, id)!;
+    if (p.track.locked) return d;
+    const n = id === clipId ? next : trimOne(p.clip, edge, applied, id === clipId ? maxOut : p.clip.media_id === f.clip.media_id ? maxOut : null);
+    if (!fits(p.track, n.start, dur(n), id)) return d;
+    out = updateClip(out, id, () => n);
+  }
+  return out;
+}
+
+function splitOne(d: Doc, clipId: string, at: number, link: string | null): Doc {
+  const f = findClip(d, clipId);
+  if (!f || at <= f.clip.start + 0.05 || at >= end(f.clip) - 0.05 || f.track.locked) return d;
+  const c = f.clip;
+  const cut = c.in_point + (at - c.start) * speedOf(c);
+  const left: Clip = { ...clone(c), out_point: cut, props: { ...clone(c.props), fade_out: 0 } };
+  const right: Clip = { ...clone(c), id: uid(), start: at, in_point: cut, link, props: { ...clone(c.props), fade_in: 0 } };
+  for (const k of Object.keys(right.props.keyframes)) {
+    right.props.keyframes[k] = right.props.keyframes[k].map((p) => ({ ...p, t: p.t - (at - c.start) })).filter((p) => p.t >= 0);
+    left.props.keyframes[k] = left.props.keyframes[k].filter((p) => p.t <= at - c.start);
+  }
+  return mapTrack(d, f.track.id, (t) => ({
+    ...t, clips: t.clips.flatMap((x) => (x.id === clipId ? [left, right] : [x])),
+    transitions: t.transitions.map((x) => (x.from_clip === clipId ? { ...x, from_clip: right.id } : x)),
+  }));
+}
+
+/** Split at `at`. Linked clips are split together; the right halves stay linked to each other. */
+export function splitClip(d: Doc, clipId: string, at: number): Doc {
+  const group = linkedIds(d, clipId);
+  const link = group.length > 1 ? uid() : null;
+  let out = d;
+  for (const id of group) out = splitOne(out, id, at, link);
+  return out;
+}
+
+/** Delete a clip (and its linked partners). Ripple closes the gap on each affected track. */
+export function deleteClip(d: Doc, clipId: string, ripple = false, withLinked = true): Doc {
+  const ids = withLinked ? linkedIds(d, clipId) : [clipId];
+  let out = d;
+  for (const id of ids) {
+    const f = findClip(out, id);
+    if (!f || f.track.locked) continue;
+    const gap = dur(f.clip);
+    out = mapTrack(out, f.track.id, (t) => ({
+      ...t,
+      clips: t.clips.filter((c) => c.id !== id).map((c) => (ripple && c.start > f.clip.start ? { ...c, start: c.start - gap } : c)),
+      transitions: t.transitions.filter((x) => x.from_clip !== id && x.to_clip !== id),
+    }));
+  }
+  return out;
+}
+
+// --------------------------------------------------------------------------- copy / paste / duplicate
+export type ClipboardItem = { kind: TrackKind; trackId: string; offset: number; clip: Clip };
+
+export function copyClips(d: Doc, ids: string[]): ClipboardItem[] {
+  const all = [...new Set(ids.flatMap((id) => linkedIds(d, id)))].map((id) => findClip(d, id)).filter(Boolean) as { track: Track; clip: Clip }[];
+  if (!all.length) return [];
+  const t0 = Math.min(...all.map((x) => x.clip.start));
+  return all.map(({ track, clip }) => ({ kind: track.kind, trackId: track.id, offset: clip.start - t0, clip: clone(clip) }));
+}
+
+/** Paste at `at`, keeping relative timing. Uses the original tracks when free, otherwise new tracks. */
+export function pasteClips(d: Doc, items: ClipboardItem[], at: number): Doc {
+  if (!items.length) return d;
+  let doc = clone(d);
+  const links: Record<string, string> = {};
+  const newIds: Record<string, string> = {};
+  // all items must land at the same relative offsets: shift `at` until every item fits somewhere
+  for (const it of items) {
+    const start = Math.max(0, at) + it.offset;
+    const c: Clip = { ...clone(it.clip), id: uid(), start, link: it.clip.link ? (links[it.clip.link] ||= uid()) : null };
+    newIds[it.clip.id] = c.id;
+    let tid: string;
+    const orig = doc.tracks.find((t) => t.id === it.trackId);
+    if (orig && !orig.locked && fits(orig, start, dur(c))) tid = orig.id;
+    else [doc, tid] = trackWithRoom(doc, it.kind, start, dur(c));
+    doc = mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, c] }));
+  }
+  return doc;
+}
+
+/** Duplicate a clip (with linked partners) right after itself. */
+export function duplicateClip(d: Doc, clipId: string): Doc {
+  const items = copyClips(d, [clipId]);
+  if (!items.length) return d;
+  const last = Math.max(...linkedIds(d, clipId).map((id) => end(findClip(d, id)!.clip)));
+  const first = Math.min(...linkedIds(d, clipId).map((id) => findClip(d, id)!.clip.start));
+  return pasteClips(d, items, Math.max(last, first));
+}
+
+/** Toggle a transition between a clip and the next clip on its track (overlaps them by `duration`). */
+export function toggleTransition(d: Doc, clipId: string, type = "crossfade", duration = 0.5): Doc {
+  const f = findClip(d, clipId);
+  if (!f) return d;
+  const sorted = [...f.track.clips].sort((a, b) => a.start - b.start);
+  const next = sorted[sorted.findIndex((c) => c.id === clipId) + 1];
+  if (!next) return d;
+  const existing = f.track.transitions.find((x) => x.from_clip === clipId);
+  if (existing) {
+    return mapTrack(d, f.track.id, (t) => ({ ...t, transitions: t.transitions.filter((x) => x !== existing),
+      clips: existing.type === "crossfade" ? t.clips.map((c) => (c.id === next.id ? { ...c, start: c.start + existing.duration } : c)) : t.clips }));
+  }
+  const gap = next.start - end(f.clip);
+  if (gap > 0.05) return d; // only adjacent clips
+  const overlap = type === "crossfade" ? Math.min(duration, dur(f.clip) / 2, dur(next) / 2) : 0;
+  return mapTrack(d, f.track.id, (t) => ({
+    ...t, transitions: [...t.transitions, { from_clip: clipId, to_clip: next.id, type, duration: type === "crossfade" ? overlap : duration }],
+    clips: t.clips.map((c) => (c.id === next.id ? { ...c, start: end(f.clip) - overlap } : c)),
+  }));
+}
+
+/** Magnetic snapping: snap a time to nearby clip edges / playhead within `tolerance` seconds. */
+export function snap(d: Doc, t: number, tolerance: number, ignore?: string | string[], extra: number[] = []): number {
+  const ign = Array.isArray(ignore) ? ignore : ignore ? [ignore] : [];
+  let best = t, bestD = tolerance;
+  for (const tr of d.tracks) for (const c of tr.clips) {
+    if (ign.includes(c.id)) continue;
+    for (const e of [c.start, end(c)]) { const dd = Math.abs(e - t); if (dd < bestD) { best = e; bestD = dd; } }
+  }
+  for (const e of [0, ...extra]) { const dd = Math.abs(e - t); if (dd < bestD) { best = e; bestD = dd; } }
+  return best;
+}
+
+// --------------------------------------------------------------------------- playback helpers
+export const trackVisible = (t: Track) => !(t.hidden || (t.muted && t.kind !== "audio"));
+
+export function visualTracks(d: Doc): Track[] {
+  const vis = d.tracks.filter((t) => VISUAL.includes(t.kind) && trackVisible(t));
+  const solo = vis.filter((t) => t.solo);
+  return solo.length ? solo : vis;
+}
+
+export function audibleTracks(d: Doc): Track[] {
+  const aud = d.tracks.filter((t) => t.kind === "audio" && !t.muted && !t.hidden);
+  const solo = aud.filter((t) => t.solo);
+  return solo.length ? solo : aud;
+}
+
+/** All visible picture clips at time t, bottom to top (picture-in-picture preview). */
+export function activeVisuals(d: Doc, t: number): Clip[] {
+  return visualTracks(d).flatMap((tr) => tr.clips.filter((c) => t >= c.start && t < end(c)));
+}
+
+/** Active (topmost) visual clip at time t. */
+export function activeVisual(d: Doc, t: number): Clip | null {
+  const v = activeVisuals(d, t);
+  return v.length ? v[v.length - 1] : null;
+}
+
+export function activeAudio(d: Doc, t: number): { clip: Clip; track: Track }[] {
+  return audibleTracks(d).flatMap((track) => track.clips.filter((c) => t >= c.start && t < end(c)).map((clip) => ({ clip, track })));
+}
+
+export function activeAdjustments(d: Doc, t: number): Clip[] {
+  return d.tracks.filter((tr) => tr.kind === "adjustment" && trackVisible(tr)).flatMap((tr) => tr.clips.filter((c) => t >= c.start && t < end(c)));
+}
+
+export function activeTexts(d: Doc, t: number): Clip[] {
+  return d.tracks.filter((tr) => tr.kind === "text" && trackVisible(tr)).flatMap((tr) => tr.clips.filter((c) => t >= c.start && t < end(c)));
+}
+
+/** Normalise documents from older versions / the server (fills v2 fields). */
+export function normalise(d: Doc): Doc {
+  return {
+    ...d,
+    tracks: d.tracks.map((t) => ({
+      hidden: false, solo: false, group: null, role: "", duck: false, duck_amount_db: 12, ...t,
+      clips: t.clips.map((c) => ({ link: null, ...c, props: { ...defaultProps(), ...c.props } })),
+    })),
+  };
+}

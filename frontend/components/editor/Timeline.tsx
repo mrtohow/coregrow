@@ -1,0 +1,246 @@
+"use client";
+import clsx from "clsx";
+import { Eye, EyeOff, Link2, Lock, Unlock, Volume2, VolumeX } from "lucide-react";
+import { DragEvent, PointerEvent as RPointerEvent, useEffect, useRef, useState } from "react";
+import { api } from "@/lib/api";
+import { Clip, Doc, dur, end, linkedIds, moveClip, snap, speedOf, Track, trimClip, updateGroup } from "@/lib/cgproj";
+import { tc } from "@/lib/format";
+
+export const MEDIA_MIME = "application/x-coregrow-media";
+const HEAD = 176;
+const ROW: Record<Track["kind"], number> = { video: 58, graphics: 48, audio: 56, text: 34, adjustment: 34 };
+const COLOR: Record<Track["kind"], string> = {
+  video: "bg-brand-600/80 border-brand-400", graphics: "bg-sky-700/80 border-sky-300", audio: "bg-emerald-800/80 border-emerald-400",
+  text: "bg-violet-700/70 border-violet-400", adjustment: "bg-amber-700/60 border-amber-300",
+};
+const KIND_LABEL: Record<Track["kind"], string> = { video: "Video", graphics: "Graphics", audio: "Audio", text: "Titles", adjustment: "Adjust" };
+
+// ---- waveform cache (peaks are 0-255 at `rate` per second of source)
+const waves: Record<string, Promise<{ rate: number; peaks: number[] } | null>> = {};
+function loadWave(id: string) {
+  waves[id] ||= api<{ rate: number; peaks: number[] }>(`/media/${id}/waveform`).catch(() => null);
+  return waves[id];
+}
+
+function Waveform({ clip, mediaId, width, height }: { clip: Clip; mediaId: string; width: number; height: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [data, setData] = useState<{ rate: number; peaks: number[] } | null>(null);
+  useEffect(() => { let live = true; loadWave(mediaId).then((d) => live && setData(d)); return () => { live = false; }; }, [mediaId]);
+  useEffect(() => {
+    const cv = ref.current;
+    if (!cv || !data) return;
+    const w = Math.max(1, Math.min(4000, Math.round(width)));
+    cv.width = w; cv.height = height;
+    const ctx = cv.getContext("2d")!;
+    ctx.clearRect(0, 0, w, height);
+    const { rate, peaks } = data;
+    const max = Math.max(8, ...peaks);  // normalise so quiet recordings are still visible
+    const vol = Math.min(2, clip.props.volume * Math.pow(10, (clip.props.gain_db || 0) / 20));
+    ctx.fillStyle = "rgba(167, 243, 208, 0.85)";
+    const src0 = clip.in_point, srcLen = clip.out_point - clip.in_point;
+    for (let x = 0; x < w; x++) {
+      const a = Math.floor((src0 + (x / w) * srcLen) * rate);
+      const b = Math.max(a + 1, Math.floor((src0 + ((x + 1) / w) * srcLen) * rate));
+      let p = 0;
+      for (let i = a; i < b && i < peaks.length; i++) p = Math.max(p, peaks[i]);
+      const h = Math.min(1, (p / max) * vol) * (height / 2 - 1);
+      ctx.fillRect(x, height / 2 - h, 1, Math.max(1, h * 2));
+    }
+  }, [data, width, height, clip.in_point, clip.out_point, clip.props.volume, clip.props.gain_db]);
+  return <canvas ref={ref} className="pointer-events-none absolute inset-x-0 bottom-0" style={{ height, width: "100%" }} />;
+}
+
+type Props = {
+  doc: Doc; media: Record<string, any>; zoom: number; playhead: number; selected: string | null; selectedTrack: string | null;
+  fpsNum: number; snapOn: boolean;
+  onChange: (d: Doc, commit?: boolean) => void; onSelect: (id: string | null) => void; onSelectTrack: (id: string | null) => void;
+  onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null) => void;
+};
+
+export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, fpsNum, snapOn, onChange, onSelect, onSelectTrack, onSeek, onDropMedia }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
+  const width = total * zoom;
+  const drag = useRef<{ id: string; mode: "move" | "in" | "out"; x0: number; base: Doc; start0: number } | null>(null);
+  const [dropAt, setDropAt] = useState<{ t: number; track: string | null } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const linkedSel = selected ? linkedIds(doc, selected) : [];
+
+  const timeAt = (clientX: number) => {
+    const r = ref.current!.getBoundingClientRect();
+    return Math.max(0, (clientX - r.left + ref.current!.scrollLeft - HEAD) / zoom);
+  };
+  const snapT = (t: number, ignore?: string | string[]) => (snapOn ? snap(doc, t, 8 / zoom, ignore, [playhead]) : t);
+
+  function onPointerDown(e: RPointerEvent, id: string, mode: "move" | "in" | "out", start0: number) {
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    onSelect(id);
+    drag.current = { id, mode, x0: e.clientX, base: doc, start0 };
+  }
+  function onPointerMove(e: RPointerEvent) {
+    const d = drag.current;
+    if (!d) return;
+    const dt = (e.clientX - d.x0) / zoom;
+    if (d.mode === "move") {
+      const raw = d.start0 + dt;
+      const s = snapOn ? snap(d.base, raw, 8 / zoom, linkedIds(d.base, d.id), [playhead]) : raw;
+      const el = document.elementsFromPoint(e.clientX, e.clientY).find((x) => (x as HTMLElement).dataset?.lane) as HTMLElement | undefined;
+      onChange(moveClip(d.base, d.id, s, el?.dataset.lane), false);
+    } else {
+      const f = d.base.tracks.flatMap((t) => t.clips).find((c) => c.id === d.id)!;
+      const m = f.media_id ? media[f.media_id] : null;
+      onChange(trimClip(d.base, d.id, d.mode, dt, m?.kind === "image" ? null : m?.duration_s), false);
+    }
+  }
+  function onPointerUp() {
+    if (drag.current) onChange(doc, true);
+    drag.current = null;
+  }
+
+  // ---- drag & drop from the media panel
+  const accepts = (e: DragEvent) => Array.from(e.dataTransfer.types).includes(MEDIA_MIME);
+  function laneDragOver(e: DragEvent, trackId: string | null) {
+    if (!accepts(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setDropAt({ t: snapT(timeAt(e.clientX)), track: trackId });
+  }
+  function laneDrop(e: DragEvent, trackId: string | null) {
+    if (!accepts(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = e.dataTransfer.getData(MEDIA_MIME);
+    setDropAt(null);
+    if (id) onDropMedia(id, snapT(timeAt(e.clientX)), trackId);
+  }
+
+  const setTrack = (t: Track, patch: Partial<Track>) => onChange(updateGroup(doc, t.id, patch), true);
+
+  const ticks = [];
+  const step = zoom > 120 ? 1 : zoom > 40 ? 5 : zoom > 15 ? 10 : 30;
+  for (let s = 0; s <= total; s += step) ticks.push(s);
+  const anySolo = (k: "audio" | "visual") => doc.tracks.some((t) => t.solo && (k === "audio" ? t.kind === "audio" : t.kind !== "audio"));
+
+  return (
+    <div ref={ref} className="relative h-full select-none overflow-auto bg-ink-950" onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+      onDragOver={(e) => laneDragOver(e, null)} onDrop={(e) => laneDrop(e, null)} onDragLeave={(e) => { if (e.currentTarget === e.target) setDropAt(null); }}>
+      <div style={{ width: width + HEAD }} className="relative min-h-full">
+        {/* ruler */}
+        <div className="sticky top-0 z-20 flex h-7 border-b border-ink-700 bg-ink-900" onPointerDown={(e) => onSeek(timeAt(e.clientX))}>
+          <div className="sticky left-0 z-10 shrink-0 border-r border-ink-700 bg-ink-900 px-2 py-1.5 font-mono text-[10px] text-brand-300" style={{ width: HEAD }}>{tc(playhead, fpsNum)}</div>
+          <div className="relative flex-1 cursor-col-resize">
+            {ticks.map((s) => (
+              <div key={s} className="absolute top-0 h-full border-l border-ink-600 pl-1 font-mono text-[10px] text-ink-400" style={{ left: s * zoom }}>{tc(s, fpsNum).slice(0, -3)}</div>
+            ))}
+          </div>
+        </div>
+        {/* tracks: top of the list = top of the picture (last track), audio below, like an NLE */}
+        {[...doc.tracks].reverse().map((t) => {
+          const dim = t.hidden || t.muted || (t.kind === "audio" ? anySolo("audio") && !t.solo : anySolo("visual") && !t.solo && t.kind !== "text" && t.kind !== "adjustment");
+          return (
+            <div key={t.id} className={clsx("flex border-b border-ink-800", selectedTrack === t.id && "bg-ink-900/60")} style={{ height: ROW[t.kind] }}>
+              <div className={clsx("sticky left-0 z-10 flex shrink-0 flex-col justify-center gap-0.5 border-r border-ink-700 bg-ink-900 px-2 text-[11px]",
+                selectedTrack === t.id && "bg-ink-800")} style={{ width: HEAD }} onClick={() => onSelectTrack(t.id)}>
+                <div className="flex items-center gap-1">
+                  {renaming === t.id ? (
+                    <input autoFocus aria-label="Track name" defaultValue={t.name} className="w-20 rounded bg-ink-800 px-1 text-[11px]"
+                      onBlur={(e) => { onChange({ ...doc, tracks: doc.tracks.map((x) => (x.id === t.id ? { ...x, name: e.target.value.slice(0, 40) || x.name } : x)) }, true); setRenaming(null); }}
+                      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setRenaming(null); }} />
+                  ) : (
+                    <span className="flex-1 truncate font-medium text-ink-100" title="Double-click to rename" onDoubleClick={() => setRenaming(t.id)}>{t.name}</span>
+                  )}
+                  <span className="rounded bg-ink-800 px-1 text-[9px] uppercase text-ink-400">{KIND_LABEL[t.kind]}</span>
+                </div>
+                <div className="flex items-center gap-0.5">
+                  {t.kind === "audio" ? (
+                    <button aria-label={t.muted ? "Unmute track" : "Mute track"} title="Mute" className={clsx("rounded p-0.5 hover:bg-ink-700", t.muted ? "text-red-300" : "text-ink-300")}
+                      onClick={(e) => { e.stopPropagation(); setTrack(t, { muted: !t.muted }); }}>
+                      {t.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                    </button>
+                  ) : (
+                    <button aria-label={t.hidden ? "Show track" : "Hide track"} title="Hide / show" className={clsx("rounded p-0.5 hover:bg-ink-700", t.hidden ? "text-red-300" : "text-ink-300")}
+                      onClick={(e) => { e.stopPropagation(); setTrack(t, { hidden: !t.hidden }); }}>
+                      {t.hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  )}
+                  {(t.kind === "audio" || t.kind === "video" || t.kind === "graphics") && (
+                    <button aria-label={t.solo ? "Unsolo track" : "Solo track"} title="Solo" className={clsx("h-5 w-5 rounded text-[10px] font-bold hover:bg-ink-700", t.solo ? "bg-amber-400 text-ink-950" : "text-ink-300")}
+                      onClick={(e) => { e.stopPropagation(); setTrack(t, { solo: !t.solo }); }}>S</button>
+                  )}
+                  <button aria-label={t.locked ? "Unlock track" : "Lock track"} title="Lock" className={clsx("rounded p-0.5 hover:bg-ink-700", t.locked ? "text-amber-300" : "text-ink-300")}
+                    onClick={(e) => { e.stopPropagation(); setTrack(t, { locked: !t.locked }); }}>
+                    {t.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                  </button>
+                  {t.group && <span className="ml-auto truncate rounded bg-brand-900/60 px-1 text-[9px] text-brand-200" title="Group: changes apply to the whole group">{t.group}</span>}
+                  {t.kind === "audio" && t.role === "dialogue" && <span className="ml-auto rounded bg-emerald-900 px-1 text-[9px] text-emerald-200">dialogue</span>}
+                  {t.kind === "audio" && t.duck && <span className="ml-auto rounded bg-ink-800 px-1 text-[9px] text-ink-300">ducked</span>}
+                </div>
+              </div>
+              <div data-lane={t.id} className={clsx("relative flex-1", dim && "opacity-40", dropAt?.track === t.id && "bg-brand-500/10")}
+                onPointerDown={(e) => { onSelect(null); onSeek(timeAt(e.clientX)); }}
+                onDragOver={(e) => { e.stopPropagation(); laneDragOver(e, t.id); }} onDrop={(e) => laneDrop(e, t.id)}>
+                {t.clips.map((c) => {
+                  const m = c.media_id ? media[c.media_id] : null;
+                  const tr = t.transitions.find((x) => x.from_clip === c.id);
+                  const w = Math.max(4, dur(c) * zoom);
+                  const sp = speedOf(c);
+                  return (
+                    <div key={c.id} data-lane={t.id}
+                      className={clsx("absolute top-1 bottom-1 cursor-grab overflow-hidden rounded-md border text-[10px] text-white shadow active:cursor-grabbing", COLOR[t.kind],
+                        selected === c.id ? "ring-2 ring-white" : linkedSel.includes(c.id) && "ring-1 ring-white/60", t.locked && "cursor-not-allowed opacity-70")}
+                      style={{ left: c.start * zoom, width: w }}
+                      onPointerDown={(e) => !t.locked && onPointerDown(e, c.id, "move", c.start)}
+                      title={m?.filename || c.props.text || c.props.label || ""}>
+                      {VISUAL_KIND(t.kind) && m?.thumbnail_url && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={m.thumbnail_url} alt="" className="pointer-events-none absolute inset-y-0 left-0 h-full opacity-40" />
+                      )}
+                      {t.kind === "audio" && m && m.has_waveform && <Waveform clip={c} mediaId={m.id} width={w} height={ROW.audio - 22} />}
+                      <div className="pointer-events-none relative flex items-center gap-1 truncate px-2 pt-0.5 font-medium">
+                        {c.link && <Link2 className="h-3 w-3 shrink-0 text-white/80" aria-label="linked" />}
+                        {sp !== 1 && <span className="rounded bg-black/40 px-1 text-[9px]">{sp}×</span>}
+                        {c.props.mask && <span className="rounded bg-black/40 px-1 text-[9px]">mask</span>}
+                        <span className="truncate">{c.props.text || c.props.label || m?.filename || "missing media"}</span>
+                      </div>
+                      {tr && <div className="pointer-events-none absolute right-0 top-0 h-full bg-gradient-to-r from-transparent to-white/40" style={{ width: tr.duration * zoom }} />}
+                      {!t.locked && <>
+                        <div className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onPointerDown(e, c.id, "in", c.start)} />
+                        <div className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onPointerDown(e, c.id, "out", c.start)} />
+                      </>}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+        {/* drop zone: dropping here always creates new tracks */}
+        <div className={clsx("flex h-12 border-b border-dashed border-ink-700", dropAt && dropAt.track === null && "bg-brand-500/10")}
+          onDragOver={(e) => { e.stopPropagation(); laneDragOver(e, null); }} onDrop={(e) => laneDrop(e, null)}>
+          <div className="sticky left-0 z-10 flex shrink-0 items-center border-r border-ink-700 bg-ink-900 px-2 text-[10px] text-ink-400" style={{ width: HEAD }}>
+            {doc.tracks.length ? "Drop media to add tracks" : "Drag media here"}
+          </div>
+          <div className="flex flex-1 items-center px-3 text-[11px] text-ink-500">{!doc.tracks.length && "Drag clips from the media panel — video, audio and title tracks are created automatically."}</div>
+        </div>
+        {/* captions lane */}
+        {doc.captions.length > 0 && (
+          <div className="flex h-6 border-b border-ink-800">
+            <div className="sticky left-0 z-10 shrink-0 border-r border-ink-700 bg-ink-900 px-2 py-1 text-[11px] text-ink-300" style={{ width: HEAD }}>Captions</div>
+            <div className="relative flex-1">
+              {doc.captions.map((c, i) => <div key={i} className="absolute top-1 bottom-1 truncate rounded bg-amber-600/60 px-1 text-[9px]" style={{ left: c.start * zoom, width: (c.end - c.start) * zoom }}>{c.text}</div>)}
+            </div>
+          </div>
+        )}
+        {/* drop position */}
+        {dropAt && <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-0.5 bg-brand-400" style={{ left: HEAD + dropAt.t * zoom }} />}
+        {/* playhead */}
+        <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-red-500" style={{ left: HEAD + playhead * zoom }}>
+          <div className="absolute -left-1.5 top-0 h-3 w-3 rotate-45 bg-red-500" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const VISUAL_KIND = (k: Track["kind"]) => k === "video" || k === "graphics";

@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  addMedia, addText, deleteClip, docDuration, end, findClip, moveClip, snap, splitClip, toggleTransition, trimClip, type Doc,
+} from "../lib/cgproj.ts";
+
+function empty(): Doc {
+  return {
+    format: "cgproj", format_version: 1, project: {}, captions: [], media: {},
+    timeline: { name: "Main", width: 1920, height: 1080, fps: "25/1", color_space: "rec709", version: 1 },
+    tracks: [],
+    export: { resolution: "1920x1080", aspect: "16:9", codec: "h264", prores_profile: "hq", quality: "very_high", audio_codec: "aac",
+      audio_bitrate_kbps: 320, allow_upscale: false, burn_captions: false },
+  };
+}
+const clipVid = { id: "m1", kind: "video", duration_s: 10, audio: { codec: "aac" } };
+
+test("adding video creates linked audio and places clips without overlap", () => {
+  let d = addMedia(empty(), clipVid, 0);
+  d = addMedia(d, clipVid, 0); // same position requested -> goes after the first
+  const v = d.tracks.find((t) => t.kind === "video")!;
+  const a = d.tracks.find((t) => t.kind === "audio")!;
+  assert.equal(v.clips.length, 2);
+  assert.equal(a.clips.length, 2);
+  assert.equal(v.clips[1].start, 10);
+  assert.equal(docDuration(d), 20);
+});
+
+test("move refuses overlaps; split and trim keep source bounds", () => {
+  let d = addMedia(addMedia(empty(), clipVid, 0), clipVid, 0);
+  const v = d.tracks.find((t) => t.kind === "video")!;
+  const [c1, c2] = v.clips;
+  assert.equal(moveClip(d, c2.id, 5), d, "overlap must be refused");
+  d = moveClip(d, c2.id, 12);
+  assert.equal(findClip(d, c2.id)!.clip.start, 12);
+  d = splitClip(d, c1.id, 4);
+  const vt = d.tracks.find((t) => t.kind === "video")!;
+  assert.equal(vt.clips.length, 3);
+  const right = vt.clips.find((c) => c.start === 4)!;
+  assert.equal(right.in_point, 4);
+  d = trimClip(d, right.id, "out", 100, 10);
+  assert.equal(findClip(d, right.id)!.clip.out_point, 10, "cannot trim past the source end");
+  d = trimClip(d, right.id, "in", -100);
+  assert.ok(findClip(d, right.id)!.clip.in_point >= 0);
+});
+
+test("crossfade overlaps adjacent clips and toggles off cleanly", () => {
+  let d = addMedia(addMedia(empty(), clipVid, 0), clipVid, 0);
+  const [c1, c2] = d.tracks[0].clips;
+  d = toggleTransition(d, c1.id, "crossfade", 0.5);
+  assert.equal(d.tracks[0].transitions.length, 1);
+  assert.equal(findClip(d, c2.id)!.clip.start, 9.5);
+  d = toggleTransition(d, c1.id);
+  assert.equal(d.tracks[0].transitions.length, 0);
+  assert.equal(findClip(d, c2.id)!.clip.start, 10);
+});
+
+test("ripple delete closes the gap; snapping finds edges", () => {
+  let d = addMedia(addMedia(empty(), clipVid, 0), clipVid, 0);
+  const [c1, c2] = d.tracks[0].clips;
+  assert.equal(snap(d, 9.93, 0.2, c2.id), 10);
+  d = deleteClip(d, c1.id, true);
+  assert.equal(findClip(d, c2.id)!.clip.start, 0);
+  d = addText(d, 1, "Hello");
+  const t = d.tracks.find((x) => x.kind === "text")!;
+  assert.equal(t.clips[0].props.text, "Hello");
+  assert.equal(end(t.clips[0]), 4);
+});
+
+// ---------------------------------------------------------------- v2: drag-and-drop, linked A/V, multi-track
+import {
+  activeVisuals, autoSequence, copyClips, dropMedia, duplicateClip, linkedIds, pasteClips, unlink, updateGroup, dur,
+} from "../lib/cgproj.ts";
+
+const song = { id: "s1", kind: "audio", duration_s: 30 };
+const uhd = { id: "u1", kind: "video", duration_s: 8, audio: { codec: "aac" }, width: 3840, height: 2160, fps: "25/1" };
+
+test("dropping a video creates V1 + A1 automatically with linked, synced audio", () => {
+  const d = dropMedia(empty(), clipVid, 3);
+  const v = d.tracks.filter((t) => t.kind === "video");
+  const a = d.tracks.filter((t) => t.kind === "audio");
+  assert.equal(v.length, 1); assert.equal(a.length, 1);
+  assert.equal(v[0].clips[0].start, 3); assert.equal(a[0].clips[0].start, 3);
+  assert.ok(v[0].clips[0].link && v[0].clips[0].link === a[0].clips[0].link);
+});
+
+test("dropping where the tracks are busy creates V2/A2 instead of refusing", () => {
+  let d = dropMedia(empty(), clipVid, 0);
+  d = dropMedia(d, clipVid, 2);
+  assert.equal(d.tracks.filter((t) => t.kind === "video").length, 2);
+  assert.equal(d.tracks.filter((t) => t.kind === "audio").length, 2);
+  assert.deepEqual(d.tracks.map((t) => t.name), ["V1", "V2", "A1", "A2"]);
+});
+
+test("embedded audio can be separated or left out", () => {
+  const sep = dropMedia(empty(), clipVid, 0, { audio: "separate" });
+  assert.equal(sep.tracks.find((t) => t.kind === "audio")!.clips[0].link, null);
+  const none = dropMedia(empty(), clipVid, 0, { audio: "video_only" });
+  assert.equal(none.tracks.filter((t) => t.kind === "audio").length, 0);
+  let d = dropMedia(empty(), clipVid, 0);
+  const vid = d.tracks[0].clips[0].id;
+  d = unlink(d, vid);
+  assert.deepEqual(linkedIds(d, vid), [vid]);
+});
+
+test("an audio file creates its own audio track; several tracks play together", () => {
+  let d = dropMedia(empty(), clipVid, 0);
+  d = dropMedia(d, song, 0);
+  const audio = d.tracks.filter((t) => t.kind === "audio");
+  assert.equal(audio.length, 2);
+  assert.equal(audio[1].clips[0].media_id, "s1");
+  d = dropMedia(d, { id: "pip", kind: "video", duration_s: 4 }, 1);
+  assert.equal(activeVisuals(d, 2).length, 2, "picture-in-picture: both video tracks active");
+});
+
+test("linked clips move, split and delete together", () => {
+  let d = dropMedia(empty(), clipVid, 0);
+  const v = d.tracks[0].clips[0].id;
+  d = moveClip(d, v, 5);
+  assert.equal(d.tracks.find((t) => t.kind === "audio")!.clips[0].start, 5);
+  d = splitClip(d, v, 8);
+  assert.equal(d.tracks.find((t) => t.kind === "audio")!.clips.length, 2);
+  const right = d.tracks[0].clips.find((c) => c.start === 8)!;
+  assert.equal(linkedIds(d, right.id).length, 2);
+  d = deleteClip(d, right.id);
+  assert.equal(d.tracks.flatMap((t) => t.clips).length, 2);
+});
+
+test("copy/paste and duplicate keep relative timing and create tracks when needed", () => {
+  let d = dropMedia(empty(), clipVid, 0);
+  const v = d.tracks[0].clips[0].id;
+  d = duplicateClip(d, v);
+  assert.equal(d.tracks[0].clips.length, 2);
+  assert.equal(d.tracks[0].clips[1].start, 10);
+  const items = copyClips(d, [v]);
+  d = pasteClips(d, items, 5); // busy at 5s -> new tracks
+  assert.equal(d.tracks.filter((t) => t.kind === "video").length, 2);
+  const pasted = d.tracks[1].clips[0];
+  assert.equal(pasted.start, 5);
+  assert.equal(linkedIds(d, pasted.id).length, 2, "pasted copy is linked to its own pasted audio");
+});
+
+test("speed changes timeline length; first video sets the sequence", () => {
+  let d = dropMedia(empty(), clipVid, 0);
+  const c = { ...d.tracks[0].clips[0], props: { ...d.tracks[0].clips[0].props, speed: 0.5 } };
+  assert.equal(dur(c), 20);
+  const r = autoSequence(empty(), uhd);
+  assert.ok(r.changed);
+  assert.equal(r.doc.timeline.width, 3840); assert.equal(r.doc.timeline.fps, "25/1");
+  assert.equal(autoSequence(d, uhd).changed, false, "never changes a timeline that already has clips");
+});
+
+test("group changes apply to every track in the group", () => {
+  let d = dropMedia(dropMedia(empty(), song, 0), song, 0);
+  const [a1, a2] = d.tracks;
+  d = { ...d, tracks: d.tracks.map((t) => ({ ...t, group: "Music" })) };
+  d = updateGroup(d, a1.id, { muted: true });
+  assert.ok(d.tracks.every((t) => t.muted));
+  assert.equal(a2.id, d.tracks[1].id);
+});

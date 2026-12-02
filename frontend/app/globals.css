@@ -1,0 +1,11 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+html, body { background: #0B0F17; color: #F5F7FA; }
+body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+::selection { background: rgba(22, 136, 255, .35); }
+* { scrollbar-width: thin; scrollbar-color: #263142 transparent; }
+input[type="range"] { accent-color: #1688FF; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
