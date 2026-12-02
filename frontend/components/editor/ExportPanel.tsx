@@ -6,8 +6,8 @@ import { bytes } from "@/lib/format";
 import { Doc } from "@/lib/cgproj";
 import { Badge, Button, ErrorBox, Label, Progress, Select, StatusBadge } from "../ui";
 
-export function ExportPanel({ doc, timelineId, projectId, dirty, onClose, onSaveFirst }: {
-  doc: Doc; timelineId: string; projectId: string; dirty: boolean; onClose: () => void; onSaveFirst: () => Promise<void>;
+export function ExportPanel({ doc, timelineId, projectId, dirty, onClose, onSaveFirst, embedded = false }: {
+  doc: Doc; timelineId: string; projectId: string; dirty: boolean; onClose: () => void; onSaveFirst: () => Promise<void>; embedded?: boolean;
 }) {
   const [ex, setEx] = useState({ ...doc.export });
   const [plan, setPlan] = useState<any>(null);
@@ -41,9 +41,9 @@ export function ExportPanel({ doc, timelineId, projectId, dirty, onClose, onSave
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/50" role="dialog" aria-label="Export">
-      <div className="h-full w-full max-w-lg overflow-y-auto border-l border-ink-700 bg-ink-900 p-5 animate-fade-in">
-        <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">Export</h2><button aria-label="Close" onClick={onClose}><X className="h-5 w-5" /></button></div>
+    <div className={embedded ? "h-full" : "fixed inset-0 z-50 flex justify-end bg-black/50"} role={embedded ? "region" : "dialog"} aria-label="Export">
+      <div className={`h-full w-full overflow-y-auto bg-ink-900 p-5 ${embedded ? "" : "max-w-lg border-l border-ink-700 animate-fade-in"}`}>
+        <div className="mb-4 flex items-center justify-between"><h2 className="text-lg font-semibold">{embedded ? "Deliver" : "Export"}</h2>{!embedded && <button aria-label="Close" onClick={onClose}><X className="h-5 w-5" /></button>}</div>
         <div className="grid grid-cols-2 gap-3">
           <div><Label>Resolution</Label>
             <Select value={ex.resolution} onChange={(e) => set("resolution", e.target.value)}>

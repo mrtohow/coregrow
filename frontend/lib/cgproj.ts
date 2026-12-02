@@ -2,10 +2,45 @@
 // Pure, immutable editing operations used by the Video Editor (unit tested in tests/).
 
 export type Keyframe = { t: number; v: number };
+/** One colour wheel: colour push (r, g, b) and master ring (y), each -1..1. */
+export type Wheel = { r: number; g: number; b: number; y: number };
+export type WheelName = "lift" | "gamma" | "gain" | "offset";
+export type Wheels = Record<WheelName, Wheel>;
 export type Grade = {
   input_profile?: string | null; exposure: number; temperature: number; tint: number; contrast: number;
   saturation: number; highlights: number; shadows: number; skin_tone: number; gamma: number; lut_id?: string | null;
+  wheels: Wheels;
 };
+export const neutralWheel = (): Wheel => ({ r: 0, g: 0, b: 0, y: 0 });
+export const neutralWheels = (): Wheels => ({ lift: neutralWheel(), gamma: neutralWheel(), gain: neutralWheel(), offset: neutralWheel() });
+
+/** Per channel (lift, gain, exponent, offset): out = clip(clip(in·(gain−lift)+lift)^exponent + offset).
+ *  Same maths as backend color.wheel_channels, so the preview matches the export. Null when neutral. */
+export function wheelChannels(w: Wheels | undefined): Record<"r" | "g" | "b", [number, number, number, number]> | null {
+  if (!w) return null;
+  const names: WheelName[] = ["lift", "gamma", "gain", "offset"];
+  if (!names.some((n) => (["r", "g", "b", "y"] as const).some((k) => Math.abs(w[n]?.[k] || 0) > 1e-4))) return null;
+  const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+  const out: any = {};
+  for (const ch of ["r", "g", "b"] as const) {
+    const amt = (n: WheelName) => (w[n]?.y || 0) + (w[n]?.[ch] || 0);
+    out[ch] = [clamp(0.5 * amt("lift"), -1, 1), clamp(1 + amt("gain"), 0, 4), Math.pow(2, -clamp(amt("gamma"), -2, 2)), clamp(0.5 * amt("offset"), -1, 1)];
+  }
+  return out;
+}
+
+/** Wheel puck position (x right, y up, inside the unit circle) <-> colour push, using Rec.709 colour-difference axes. */
+export function puckToRgb(x: number, y: number): { r: number; g: number; b: number } {
+  const k = 0.5;  // full puck = a strong push
+  const cb = x * k, cr = y * k;
+  const r = 1.5748 * cr, g = -0.1873 * cb - 0.4681 * cr, b = 1.8556 * cb;
+  const c = (v: number) => Math.min(1, Math.max(-1, Number(v.toFixed(4))));
+  return { r: c(r), g: c(g), b: c(b) };
+}
+export function rgbToPuck(w: Wheel): { x: number; y: number } {
+  const k = 0.5;
+  return { x: w.b / 1.8556 / k, y: w.r / 1.5748 / k };
+}
 export type Mask = { shape: "rectangle" | "ellipse"; x: number; y: number; w: number; h: number; feather: number; invert: boolean };
 export type ClipProps = {
   opacity: number; volume: number; fade_in: number; fade_out: number;
@@ -53,7 +88,7 @@ export function defaultProps(): ClipProps {
   return {
     opacity: 1, volume: 1, fade_in: 0, fade_out: 0, gain_db: 0, eq: { low: 0, mid: 0, high: 0 }, noise_reduction: 0, speed: 1, mask: null,
     transform: { x: 0, y: 0, scale: 1, fit: "fit" },
-    grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, gamma: 1, input_profile: null, lut_id: null },
+    grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, gamma: 1, input_profile: null, lut_id: null, wheels: neutralWheels() },
     keyframes: {}, text: null, style: { font: "Inter", size: 64, color: "#FFFFFF", box: false, box_color: "#000000AA", position: "lower_third" }, label: null,
   };
 }
@@ -502,7 +537,12 @@ export function normalise(d: Doc): Doc {
     ...d,
     tracks: d.tracks.map((t) => ({
       hidden: false, solo: false, group: null, role: "", duck: false, duck_amount_db: 12, ...t,
-      clips: t.clips.map((c) => ({ link: null, ...c, props: { ...defaultProps(), ...c.props, grade: { ...defaultProps().grade, ...(c.props?.grade || {}) } } })),
+      clips: t.clips.map((c) => {
+        const g = c.props?.grade || ({} as Partial<Grade>);
+        const w = (g.wheels || {}) as Partial<Wheels>;
+        const wheels = Object.fromEntries((["lift", "gamma", "gain", "offset"] as WheelName[]).map((n) => [n, { ...neutralWheel(), ...(w[n] || {}) }])) as Wheels;
+        return { link: null, ...c, props: { ...defaultProps(), ...c.props, grade: { ...defaultProps().grade, ...g, wheels } } };
+      }),
     })),
   };
 }

@@ -1,8 +1,9 @@
 """Projects, timelines (.cgproj), render planning and render jobs."""
 import json
+from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
@@ -346,6 +347,83 @@ async def import_cgproj(pid: str, file: UploadFile = File(...), db: Session = De
     cgproj.snapshot_version(db, tl, "import")
     db.commit()
     return {"id": tl.id}
+
+
+# --------------------------------------------------------------------------- Premiere / Resolve / Final Cut exchange
+def _media_lookup(db: Session, p: Project, user: User):
+    """File name (and name without extension) -> media info; this project's media wins over the rest of the library."""
+    from app.services import interchange
+    mine = db.query(MediaFile).filter(MediaFile.owner_id == user.id, MediaFile.kind.in_(("video", "audio", "image", "render"))).all()
+    in_project = {m.id for m in mine if m.project_id == p.id} | {a.media_file_id for a in db.query(ProjectAsset).filter_by(project_id=p.id)}
+    by_name, offsets = {}, {}
+    for m in sorted(mine, key=lambda m: m.id in in_project):  # project media last, so it overrides
+        info = {"id": m.id, "duration_s": m.duration_s, "kind": m.kind}
+        for k in (m.filename.lower(), Path(m.filename).stem.lower()):
+            by_name[k] = info
+        off = interchange.tc_offset_seconds((m.probe or {}).get("timecode"), m.fps)
+        if off is not None:
+            offsets[m.filename.lower()] = offsets[Path(m.filename).stem.lower()] = off
+    return by_name, offsets
+
+
+@router.post("/projects/{pid}/import-timeline", status_code=201)
+async def import_timeline(pid: str, request: Request, file: UploadFile = File(...), fps: Optional[str] = Form(None),
+                          db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Open an edit from Premiere Pro, DaVinci Resolve or Final Cut: FCP 7 XML, FCPXML or EDL.
+    Clips are matched to uploaded media by file name; files that are not uploaded yet are listed."""
+    from app.services import interchange
+    p = _project(db, pid, user)
+    raw = await file.read(interchange.MAX_BYTES + 1)
+    by_name, offsets = _media_lookup(db, p, user)
+    if not fps:
+        fps = next((t.fps for t in p.timelines), None) or "25/1"
+    try:
+        itl = interchange.parse(file.filename or "timeline", raw, fps_hint=fps, tc_offsets=offsets)
+        doc, report = interchange.to_document(itl, by_name)
+    except interchange.InterchangeError as exc:
+        raise HTTPException(400, str(exc))
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(400, f"This timeline could not be converted: {str(exc)[:300]}")
+    if not report["clips"]:
+        names = ", ".join(m["file"] for m in report["missing"][:8])
+        raise HTTPException(400, f"None of this timeline's media is uploaded yet. Upload these files to the project first, then import again: {names}")
+    tl = Timeline(project_id=p.id, name=doc.timeline.name, width=doc.timeline.width, height=doc.timeline.height, fps=doc.timeline.fps)
+    db.add(tl)
+    db.flush()
+    try:
+        cgproj.apply_document(db, tl, doc, user.id)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(400, f"This timeline could not be converted: {str(exc)[:300]}")
+    cgproj.snapshot_version(db, tl, "import")
+    audit(db, request, user.id, "timeline.import", "timeline", tl.id, format=report["format"], clips=report["clips"],
+          missing=len(report["missing"]))
+    db.commit()
+    return {"id": tl.id, **report}
+
+
+@router.get("/timelines/{tid}/export")
+def export_timeline(tid: str, format: str = "xml", db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """FCP 7 XML (Premiere Pro, DaVinci Resolve) or CMX3600 EDL, pointing at the original media files."""
+    from app.services import interchange
+    if format not in ("xml", "edl"):
+        raise HTTPException(400, "format must be xml or edl")
+    tl = _timeline(db, tid, user)
+    doc = cgproj.to_document(db, tl)
+    st = get_storage()
+    media = {}
+    for mid in doc.media_ids():
+        m = db.get(MediaFile, mid)
+        if m:
+            media[mid] = {"filename": m.filename, "path": st.local_path(m.storage_key), "duration_s": m.duration_s,
+                          "width": m.width, "height": m.height, "fps": m.fps,
+                          "has_audio": bool((m.audio or {}).get("codec")) or m.kind == "audio"}
+    name = "".join(c if c.isalnum() or c in "-_ " else "_" for c in f"{doc.project.get('name', 'project')} - {tl.name}")
+    if format == "xml":
+        return Response(interchange.to_xmeml(doc, media), media_type="application/xml",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.xml"'})
+    return Response(interchange.to_edl(doc, media), media_type="text/plain",
+                    headers={"Content-Disposition": f'attachment; filename="{name}.edl"'})
 
 
 # --------------------------------------------------------------------------- rendering

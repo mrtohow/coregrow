@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   addMedia, addText, deleteClip, docDuration, end, fillEnlargement, findClip, linkCandidates, linkClips, normalise, splitAllAt, moveClip, orientationOf, setOrientation, snap, splitClip, toggleTransition, trimClip, type Doc,
+  neutralWheels, puckToRgb, rgbToPuck, wheelChannels,
 } from "../lib/cgproj.ts";
 
 function empty(): Doc {
@@ -210,4 +211,23 @@ test("old projects get gamma 1 when opened", () => {
   const old = { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => { const { gamma, ...g } = c.props.grade as any; return { ...c, props: { ...c.props, grade: g } }; }) })) };
   const n = normalise(old as any);
   assert.equal(n.tracks[0].clips[0].props.grade.gamma, 1);
+});
+
+test("colour wheels: same maths as the export, puck round trip, old projects get neutral wheels", () => {
+  assert.equal(wheelChannels(neutralWheels()), null);
+  const w = neutralWheels();
+  w.lift.y = 0.2; w.gain.r = 0.5; w.gamma.y = 1; w.offset.b = -0.1;
+  const ch = wheelChannels(w)!;
+  // backend test_wheel_maths_matches_formula checks the same numbers
+  assert.deepEqual(ch.r, [0.1, 1.5, 0.5, 0]);
+  assert.deepEqual(ch.b.map((v) => Number(v.toFixed(4))), [0.1, 1, 0.5, -0.05]);
+  const push = puckToRgb(0.4, -0.3);
+  const back = rgbToPuck({ ...push, y: 0 });
+  assert.ok(Math.abs(back.x - 0.4) < 1e-3 && Math.abs(back.y + 0.3) < 1e-3);
+  assert.ok(push.r < 0 && push.b > 0);  // down-right on the wheel = cooler / bluer
+  const d = addMedia(empty(), clipVid, 0);
+  const old = normalise({ ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...c, props: { ...c.props, grade: { exposure: 1 } as any } })) })) });
+  const g = old.tracks[0].clips[0].props.grade;
+  assert.equal(g.exposure, 1);
+  assert.deepEqual(g.wheels.gain, { r: 0, g: 0, b: 0, y: 0 });
 });

@@ -9,7 +9,7 @@ import { Badge, Button, Input, Label, Select, Textarea } from "../ui";
 
 const EFFECTS = ["blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "lut"];
 
-function Slider({ label, value, min, max, step = 1, onChange, unit = "", reset = 0 }: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; unit?: string; reset?: number }) {
+export function Slider({ label, value, min, max, step = 1, onChange, unit = "", reset = 0 }: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; unit?: string; reset?: number }) {
   return (
     <div>
       <div className="flex items-center justify-between text-[11px] text-ink-300">
@@ -162,6 +162,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
               {Object.entries(PROFILE_LABEL).filter(([k]) => k !== "unknown").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </Select>
             {profile === "unknown" && <p className="text-[11px] text-amber-300">Profile unknown: no log transform will be applied. Confirm it in the media panel.</p>}
+            <p className="text-[11px] text-ink-400">Colour wheels (lift, gamma, gain, offset) and scopes are on the <b>Color</b> page (⇧6).</p>
             {profile.startsWith("slog3") && <p className="text-[11px] text-ink-400">S-Log3 → Rec.709 via Coregrow’s colour-managed transform. Exposure and white balance are applied in scene-linear light.</p>}
             <Slider label="Exposure" value={g.exposure} min={-3} max={3} step={0.05} onChange={(v) => setG("exposure", v)} unit=" st" />
             <Slider label="Temperature" value={g.temperature} min={-100} max={100} onChange={(v) => setG("temperature", v)} />
@@ -330,7 +331,7 @@ function TrackPanel({ doc, track, onChange, onSelectTrack }: { doc: Doc; track: 
 
 /** Choose a LUT, or upload a .cube. Each LUT says which footage it's made for, so a camera LUT
  *  (e.g. S-Log3 → Rec.709) replaces the built-in conversion instead of being applied twice. */
-function LutPicker({ profile, luts, compatible, value, onPick, onUploaded }: {
+export function LutPicker({ profile, luts, compatible, value, onPick, onUploaded }: {
   profile: string; luts: any[]; compatible: any[]; value: string | null; onPick: (id: string | null) => void; onUploaded: (id: string) => void;
 }) {
   const [expects, setExpects] = useState(profile === "unknown" ? "rec709" : profile);

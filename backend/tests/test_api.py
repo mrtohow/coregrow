@@ -466,3 +466,35 @@ def test_social_disconnect_then_remove(auth):
     assert r["status"] == "disconnected" and not r.get("encrypted_tokens")
     assert auth.delete(f"{API}/social/accounts/{aid}?forget=true").json() == {"deleted": True}
     assert all(x["id"] != aid for x in auth.get(f"{API}/social/accounts").json())
+
+
+def test_wheel_maths_matches_formula():
+    from app.services import color
+    assert color.wheel_channels({}) is None and color.wheels_filter({"gain": {"r": 0}}) is None
+    ch = color.wheel_channels({"lift": {"y": 0.2}, "gain": {"r": 0.5}, "gamma": {"y": 1}, "offset": {"b": -0.1}})
+    assert ch["r"] == (0.1, 1.5, 0.5, 0.0) and ch["g"] == (0.1, 1.0, 0.5, 0.0) and ch["b"] == (0.1, 1.0, 0.5, -0.05)
+
+
+@needs_ffmpeg
+def test_colour_wheels_change_the_exported_picture(auth, tmp_path):
+    import io
+    import os
+    from PIL import Image
+    grey = tmp_path / "grey.mp4"
+    subprocess.run([os.environ["FFMPEG_PATH"], "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "color=c=0x808080:s=320x180:r=25", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(grey)], check=True)
+    clip = upload(auth, grey)
+
+    def mean(grade):
+        r = auth.post(f"/api/v1/media/{clip['id']}/graded-frame", json={"t": 0.5, "grade": grade, "height": 144})
+        assert r.status_code == 200, r.text
+        return Image.open(io.BytesIO(r.content)).convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))
+
+    base = mean({})
+    warm = mean({"wheels": {"gain": {"r": 0.5, "b": -0.5}}})
+    assert warm[0] > base[0] + 25 and warm[2] < base[2] - 25 and abs(warm[1] - base[1]) < 6
+    bright = mean({"wheels": {"gamma": {"y": 0.6}}})
+    assert all(b > a + 15 for a, b in zip(base, bright))
+    lifted = mean({"wheels": {"lift": {"y": -0.6}}})
+    assert all(b < a - 15 for a, b in zip(base, lifted))
+    assert auth.post(f"/api/v1/media/{clip['id']}/graded-frame", json={"grade": {"wheels": {"gain": {"r": 3}}}}).status_code == 400

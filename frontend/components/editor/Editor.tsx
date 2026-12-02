@@ -1,6 +1,6 @@
 "use client";
 import {
-  ArrowLeft, BetweenHorizontalStart, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Clapperboard, FileDown, FolderOpen, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import {
 } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
+import { ColorPage, timecode } from "./ColorPage";
 import { ExportPanel } from "./ExportPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
@@ -47,10 +48,14 @@ export function Editor({ projectId }: { projectId: string }) {
   const [savedAt, setSavedAt] = useState<{ at: Date; auto: boolean } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [recovery, setRecovery] = useState<{ doc: Doc; at: number } | null>(null);
+  const [importReport, setImportReport] = useState<any | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [panel, setPanel] = useState<"media" | "ai" | "captions">("media");
+  const [page, setPage] = useState<Page>("edit");
+  const goPage = (pg: Page) => { setPage(pg); setShowExport(false); try { localStorage.setItem("cg-editor-page", pg); } catch {} };
+  useEffect(() => { const v = localStorage.getItem("cg-editor-page") as Page | null; if (v && PAGES.some(([p]) => p === v)) setPage(v); }, []);
   const agent = useAgentRun();
   const dragStart = useRef<Doc | null>(null);
   const versionRef = useRef(0);  // last version the server confirmed
@@ -190,6 +195,18 @@ export function Editor({ projectId }: { projectId: string }) {
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
+      // pages: ⇧2 Media, ⇧4 Edit, ⇧6 Color, ⇧8 Deliver (the same keys as DaVinci Resolve)
+      const pageKey = ({ Digit2: "media", Digit4: "edit", Digit6: "color", Digit8: "deliver" } as Record<string, Page>)[e.code];
+      if (e.shiftKey && !mod && pageKey) { e.preventDefault(); goPage(pageKey); return; }
+      // ↑ / ↓: previous / next edit point (on the Color page: previous / next clip)
+      if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !mod && doc) {
+        e.preventDefault();
+        const pts = Array.from(new Set(doc.tracks.flatMap((t) => (t.kind === "audio" && page === "color" ? [] : t.clips.flatMap((c) => [c.start, c.start + (c.out_point - c.in_point) / (c.props.speed || 1)]))))).sort((a, b) => a - b);
+        const next = e.key === "ArrowDown" ? pts.find((x) => x > playhead + 1e-3) : [...pts].reverse().find((x) => x < playhead - 1e-3);
+        if (next !== undefined) { setPlaying(false); setPlayhead(next); if (page === "color") setSelected(null); }
+        return;
+      }
+      if (page !== "edit" && !(mod && (k === "z" || k === "s")) && ![" ", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
       if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (mod && k === "s") { e.preventDefault(); save().catch(() => {}); }
       else if (mod && k === "c" && selected && doc) { e.preventDefault(); setClipboard(copyClips(doc, [selected])); setToast("Copied"); }
@@ -253,11 +270,19 @@ export function Editor({ projectId }: { projectId: string }) {
     await project.reload(); setTimelineId(r.id);
   }
   async function importCg(file: File) {
+    if (dirty && !confirm("Open the imported timeline? Your unsaved changes to this one will be discarded.")) return;
+    const native = /\.cgproj$/i.test(file.name);
     const fd = new FormData(); fd.append("file", file);
-    const res = await fetch(`${API_URL}/projects/${projectId}/import-cgproj`, { method: "POST", body: fd, credentials: "include" });
-    const body = await res.json();
-    if (!res.ok) { setErr(body.detail || "Import failed"); return; }
+    const res = await fetch(`${API_URL}/projects/${projectId}/${native ? "import-cgproj" : "import-timeline"}`, { method: "POST", body: fd, credentials: "include" });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { setErr(typeof body.detail === "string" ? body.detail : "Import failed"); setImportReport(null); return null; }
+    setErr(null);
     await project.reload(); setTimelineId(body.id);
+    if (!native) {
+      setImportReport({ name: file.name, ...body });
+      setToast(`Imported ${body.clips} clip(s) from ${file.name}${body.missing?.length ? ` · ${body.missing.length} file(s) not uploaded yet` : ""}`);
+    }
+    return body;
   }
   function restored(d: Doc) {
     const nd = normalise(d);
@@ -308,10 +333,10 @@ export function Editor({ projectId }: { projectId: string }) {
           </span>
           <Button size="sm" variant="ghost" onClick={() => setShowVersions(true)} title="Version history" disabled={!timelineId}><History className="h-4 w-4" /></Button>
           <a className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" href={timelineId ? `${API_URL}/timelines/${timelineId}/cgproj` : "#"} title="Download .cgproj (backup)"><Download className="h-3.5 w-3.5" /> .cgproj</a>
-          <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" title="Import / restore a .cgproj"><FileUp className="h-3.5 w-3.5" /> Import
-            <input type="file" accept=".cgproj,application/json" className="hidden" onChange={(e) => e.target.files?.[0] && importCg(e.target.files[0])} /></label>
+          <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-ink-200 hover:bg-ink-700" title="Import a timeline: Premiere Pro or DaVinci Resolve (FCP 7 XML, FCPXML, EDL) or a .cgproj backup"><FileUp className="h-3.5 w-3.5" /> Import
+            <input type="file" accept={IMPORT_ACCEPT} className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importCg(f); }} /></label>
           <Button size="sm" variant="secondary" loading={saving} disabled={!dirty || conflict} onClick={() => save().catch(() => {})}><Save className="h-3.5 w-3.5" /> Save</Button>
-          <Button size="sm" disabled={!doc || !docDuration(doc)} onClick={() => setShowExport(true)}><Upload className="h-3.5 w-3.5" /> Export</Button>
+          <Button size="sm" disabled={!doc || !docDuration(doc)} onClick={() => goPage("deliver")} title="Deliver page (⇧8)"><Upload className="h-3.5 w-3.5" /> Export</Button>
         </div>
       </div>
       {err && <div className="px-3 pt-2"><ErrorBox error={err} onRetry={conflict && timelineId ? () => load(timelineId) : () => setErr(null)} /></div>}
@@ -325,7 +350,33 @@ export function Editor({ projectId }: { projectId: string }) {
 
       {!timelineId ? (
         <div className="p-6"><Button onClick={newTimeline}>Create a timeline</Button></div>
-      ) : !doc ? <div className="p-6"><Loading label="Loading timeline" /></div> : (
+      ) : !doc ? <div className="p-6"><Loading label="Loading timeline" /></div> : page === "color" ? (
+        <ColorPage doc={doc} media={media} luts={luts} playhead={playhead} playing={playing} fps={fpsNum} selected={selected}
+          onTime={(t) => setPlayhead(t)} setPlaying={setPlaying} onSelect={setSelected} onChange={change} onLutsChanged={() => brand.reload()} />
+      ) : page === "media" ? (
+        <div className="grid min-h-0 flex-1 grid-cols-[420px_minmax(0,1fr)]">
+          <aside className="min-h-0 overflow-y-auto border-r border-ink-700 bg-ink-900">
+            <MediaPanel projectId={projectId} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />
+          </aside>
+          <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">
+            <section className="flex min-h-0 flex-col bg-black">
+              <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} /></div>
+              <Transport doc={doc} playhead={playhead} playing={playing} fps={fpsNum} onPlay={() => setPlaying(!playing)} onStart={() => setPlayhead(0)} />
+            </section>
+            <ExchangeCard timelineId={timelineId} report={importReport} onImport={importCg} onClearReport={() => setImportReport(null)} />
+          </div>
+        </div>
+      ) : page === "deliver" ? (
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_520px]">
+          <section className="flex min-h-0 flex-col bg-black">
+            <div className="min-h-0 flex-1"><Preview doc={doc} media={media} playhead={playhead} playing={playing} onTime={setPlayhead} /></div>
+            <Transport doc={doc} playhead={playhead} playing={playing} fps={fpsNum} onPlay={() => setPlaying(!playing)} onStart={() => setPlayhead(0)} />
+          </section>
+          <aside className="min-h-0 border-l border-ink-700">
+            <ExportPanel embedded doc={doc} timelineId={timelineId} projectId={projectId} dirty={dirty} onClose={() => goPage("edit")} onSaveFirst={() => save()} />
+          </aside>
+        </div>
+      ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(200px,40%)] lg:grid-cols-[300px_minmax(0,1fr)_300px]">
           {/* left panel */}
           <aside className="row-span-1 hidden min-h-0 flex-col border-r border-ink-700 bg-ink-900 lg:flex">
@@ -386,6 +437,7 @@ export function Editor({ projectId }: { projectId: string }) {
           <div className="col-span-full border-t border-ink-700 p-3 text-xs text-ink-300 lg:hidden">The full editor needs a wider screen. On tablet/mobile you can preview, play and export; use a desktop for detailed editing.</div>
         </div>
       )}
+      {doc && <PageBar page={page} onPage={goPage} />}
       {showExport && doc && timelineId && (
         <ExportPanel doc={doc} timelineId={timelineId} projectId={projectId} dirty={dirty} onClose={() => setShowExport(false)} onSaveFirst={() => save()} />
       )}
@@ -558,6 +610,76 @@ function TimelineTools(p: {
           <table className="w-full"><tbody>{KEYS.map(([k, v]) => <tr key={k}><td className="py-0.5 pr-3 font-mono text-ink-100">{k}</td><td className="text-ink-300">{v}</td></tr>)}</tbody></table>
         </div>
       )}
+    </div>
+  );
+}
+
+
+type Page = "media" | "edit" | "color" | "deliver";
+const PAGES: [Page, string, typeof Palette, string][] = [
+  ["media", "Media", FolderOpen, "⇧2"], ["edit", "Edit", Clapperboard, "⇧4"], ["color", "Color", Palette, "⇧6"], ["deliver", "Deliver", Rocket, "⇧8"],
+];
+const IMPORT_ACCEPT = ".cgproj,.xml,.fcpxml,.edl,.prproj,.drp,application/json,application/xml,text/xml";
+
+/** Page bar along the bottom, one page per stage of the job. */
+function PageBar({ page, onPage }: { page: Page; onPage: (p: Page) => void }) {
+  return (
+    <nav aria-label="Editor pages" className="flex h-11 shrink-0 items-center justify-center gap-1 border-t border-ink-700 bg-ink-900">
+      {PAGES.map(([p, label, Icon, key]) => (
+        <button key={p} onClick={() => onPage(p)} aria-current={page === p ? "page" : undefined} title={`${label} page (${key})`}
+          className={`flex h-9 min-w-[84px] flex-col items-center justify-center rounded-md px-3 text-[10px] ${page === p ? "bg-ink-700 text-brand-300" : "text-ink-400 hover:bg-ink-800 hover:text-ink-100"}`}>
+          <Icon className="h-4 w-4" />{label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function Transport({ doc, playhead, playing, fps, onPlay, onStart }: { doc: Doc; playhead: number; playing: boolean; fps: number; onPlay: () => void; onStart: () => void }) {
+  return (
+    <div className="flex items-center justify-center gap-3 border-t border-ink-800 bg-ink-900 py-1.5">
+      <Button size="sm" variant="ghost" onClick={onStart} aria-label="Go to start">|◀</Button>
+      <Button size="sm" variant="secondary" onClick={onPlay} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
+      <span className="font-mono text-xs text-ink-300">{timecode(playhead, fps)} / {timecode(docDuration(doc), fps)}</span>
+    </div>
+  );
+}
+
+/** Bring an edit in from Premiere Pro / DaVinci Resolve / Final Cut, or send this one out. */
+function ExchangeCard({ timelineId, report, onImport, onClearReport }: { timelineId: string; report: any; onImport: (f: File) => Promise<any>; onClearReport: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="grid gap-4 border-t border-ink-700 bg-ink-900 p-4 text-xs md:grid-cols-2">
+      <div className="space-y-2">
+        <div className="text-sm font-semibold text-ink-100">Open an edit from Premiere Pro or DaVinci Resolve</div>
+        <ol className="list-decimal space-y-0.5 pl-4 text-ink-300">
+          <li>Upload the same video files to this project (left).</li>
+          <li><b>Premiere Pro:</b> select the sequence → File → Export → Final Cut Pro XML.<br /><b>DaVinci Resolve:</b> File → Export → Timeline → FCP 7 XML or FCPXML. EDL works too.</li>
+          <li>Import that file here. Clips are matched to your uploads by file name.</li>
+        </ol>
+        <label className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-white hover:bg-brand-500 ${busy ? "opacity-60" : ""}`}>
+          <FileUp className="h-3.5 w-3.5" /> {busy ? "Importing…" : "Import timeline (.xml, .fcpxml, .edl)"}
+          <input type="file" accept={IMPORT_ACCEPT} className="hidden" disabled={busy} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; setBusy(true); try { await onImport(f); } finally { setBusy(false); } }} />
+        </label>
+        {report && (
+          <div role="status" className="rounded-lg border border-ink-700 p-2">
+            <div className="flex justify-between"><span className="font-medium text-emerald-300">Imported {report.clips} clip(s) from {report.name}</span><button className="text-ink-400" onClick={onClearReport} aria-label="Dismiss">×</button></div>
+            {report.missing?.length > 0 && (
+              <div className="mt-1 text-amber-300">Not uploaded yet, so left out: {report.missing.map((m: any) => `${m.file} (${m.clips})`).join(", ")}. Upload them and import the file again.</div>
+            )}
+            {report.warnings?.map((w: string, i: number) => <div key={i} className="mt-1 text-ink-400">{w}</div>)}
+          </div>
+        )}
+      </div>
+      <div className="space-y-2">
+        <div className="text-sm font-semibold text-ink-100">Send this edit to Premiere Pro or DaVinci Resolve</div>
+        <p className="text-ink-300">The file points at the original videos on this computer, so the other editor opens them directly. Titles, adjustment layers and grades stay in Coregrow.</p>
+        <div className="flex flex-wrap gap-2">
+          <a className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 hover:border-brand-400" href={`${API_URL}/timelines/${timelineId}/export?format=xml`}><FileDown className="h-3.5 w-3.5" /> FCP 7 XML (Premiere, Resolve)</a>
+          <a className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 hover:border-brand-400" href={`${API_URL}/timelines/${timelineId}/export?format=edl`}><FileDown className="h-3.5 w-3.5" /> EDL (one video track)</a>
+        </div>
+        <p className="text-ink-400">Premiere: File → Import the .xml. Resolve: File → Import → Timeline. Save first so the latest changes are included.</p>
+      </div>
     </div>
   );
 }

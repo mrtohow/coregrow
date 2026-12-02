@@ -1,6 +1,6 @@
 "use client";
 import { CSSProperties, useEffect, useRef } from "react";
-import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, speedOf, Track } from "@/lib/cgproj";
+import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, speedOf, Track, wheelChannels } from "@/lib/cgproj";
 
 /**
  * Preview monitor. Every visible picture track is a layer (picture-in-picture, opacity,
@@ -10,13 +10,37 @@ import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, 
  * separate elements so mute / solo / volume / fades are heard. The final render uses the
  * full-quality FFmpeg pipeline from the original files.
  */
-type Props = { doc: Doc; media: Record<string, any>; playhead: number; playing: boolean; onTime: (t: number) => void };
+type Props = { doc: Doc; media: Record<string, any>; playhead: number; playing: boolean; onTime: (t: number) => void; bypassGrade?: boolean };
 
-function gradeFilter(c: Clip): string {
+const needsSvg = (c: Clip) => !!wheelChannels(c.props.grade.wheels) || Math.abs((c.props.grade.gamma || 1) - 1) > 1e-3;
+
+/** Colour wheels and gamma as an SVG filter (CSS has neither). Same formulas as the FFmpeg export:
+ *  wheels: clip(in·(gain−lift)+lift)^exponent + offset per channel, then gamma: in^(1/gamma). */
+export function GradeDefs({ clip }: { clip: Clip }) {
+  if (!needsSvg(clip)) return null;
+  const w = wheelChannels(clip.props.grade.wheels);
+  const g = clip.props.grade.gamma || 1;
+  const f = (ch: "r" | "g" | "b", step: 0 | 1) => {
+    const [lift, gain, exponent, offset] = w![ch];
+    const Tag = (ch === "r" ? "feFuncR" : ch === "g" ? "feFuncG" : "feFuncB") as any;
+    return step === 0 ? <Tag type="linear" slope={gain - lift} intercept={lift} /> : <Tag type="gamma" amplitude={1} exponent={exponent} offset={offset} />;
+  };
+  return (
+    <svg width="0" height="0" className="absolute" aria-hidden>
+      <filter id={`cg-grade-${clip.id}`} colorInterpolationFilters="sRGB">
+        {w && <feComponentTransfer>{f("r", 0)}{f("g", 0)}{f("b", 0)}</feComponentTransfer>}
+        {w && <feComponentTransfer>{f("r", 1)}{f("g", 1)}{f("b", 1)}</feComponentTransfer>}
+        {Math.abs(g - 1) > 1e-3 && <feComponentTransfer><feFuncR type="gamma" exponent={1 / g} /><feFuncG type="gamma" exponent={1 / g} /><feFuncB type="gamma" exponent={1 / g} /></feComponentTransfer>}
+      </filter>
+    </svg>
+  );
+}
+
+export function gradeFilter(c: Clip): string {
   const g = c.props.grade;
   return [
     g.exposure ? `brightness(${Math.pow(2, g.exposure * 0.5).toFixed(3)})` : "",
-    g.gamma && Math.abs(g.gamma - 1) > 1e-3 ? `url(#cg-gamma-${c.id})` : "",
+    needsSvg(c) ? `url(#cg-grade-${c.id})` : "",
     g.contrast ? `contrast(${(1 + g.contrast / 200).toFixed(3)})` : "",
     g.saturation ? `saturate(${(1 + g.saturation / 100).toFixed(3)})` : "",
     g.temperature > 0 ? `sepia(${(g.temperature / 400).toFixed(3)})` : "",
@@ -59,23 +83,18 @@ function fadeGain(c: Clip, t: number) {
   return g;
 }
 
-function VisualLayer({ clip, m, doc, base, playhead, playing }: { clip: Clip; m: any; doc: Doc; base: boolean; playhead: number; playing: boolean }) {
+function VisualLayer({ clip, m, doc, base, playhead, playing, bypass }: { clip: Clip; m: any; doc: Doc; base: boolean; playhead: number; playing: boolean; bypass?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   const src = m?.kind === "image" ? null : m?.proxy_url;
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
   const style: CSSProperties = {
-    filter: gradeFilter(clip), opacity: p.opacity * (base ? 1 : fadeGain(clip, playhead)),
+    filter: bypass ? undefined : gradeFilter(clip), opacity: p.opacity * (base ? 1 : fadeGain(clip, playhead)),
     objectFit: p.transform.fit === "fill" ? "cover" : "contain",
     transform: `translate(${(p.transform.x / doc.timeline.width) * 100}%, ${(p.transform.y / doc.timeline.height) * 100}%) scale(${p.transform.scale})`,
     ...maskStyle(clip),
   };
-  const g = p.grade.gamma || 1;
-  // CSS has no gamma filter: an SVG transfer function does the same as FFmpeg's eq=gamma (out = in^(1/gamma))
-  const gammaDef = Math.abs(g - 1) > 1e-3 ? (
-    <svg width="0" height="0" className="absolute" aria-hidden><filter id={`cg-gamma-${clip.id}`} colorInterpolationFilters="sRGB"><feComponentTransfer>
-      <feFuncR type="gamma" exponent={1 / g} /><feFuncG type="gamma" exponent={1 / g} /><feFuncB type="gamma" exponent={1 / g} />
-    </feComponentTransfer></filter></svg>) : null;
+  const gammaDef = <GradeDefs clip={clip} />;
   if (src) return <>{gammaDef}<video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></>;
   if (m?.kind === "image" && m.thumbnail_url) {
     // eslint-disable-next-line @next/next/no-img-element
@@ -96,7 +115,7 @@ function AudioVoice({ clip, track, m, playhead, playing }: { clip: Clip; track: 
   return <video ref={ref} src={src} className="hidden" playsInline preload="auto" />;
 }
 
-export function Preview({ doc, media, playhead, playing, onTime }: Props) {
+export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = false }: Props) {
   const layers = activeVisuals(doc, playhead);
   const texts = activeTexts(doc, playhead);
   const adjust = activeAdjustments(doc, playhead);
@@ -122,13 +141,14 @@ export function Preview({ doc, media, playhead, playing, onTime }: Props) {
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const aspect = doc.timeline.width / doc.timeline.height;
-  const adjFilter = adjust.map(gradeFilter).filter(Boolean).join(" ");
+  const adjFilter = bypassGrade ? "" : adjust.map(gradeFilter).filter(Boolean).join(" ");
 
   return (
     <div className="flex h-full items-center justify-center bg-black p-3">
       <div className="relative max-h-full max-w-full overflow-hidden bg-black" style={{ aspectRatio: `${aspect}`, height: "100%", containerType: "size" }}>
+        {adjust.map((c) => <GradeDefs key={c.id} clip={c} />)}
         <div className="absolute inset-0" style={{ filter: adjFilter || undefined }}>
-          {layers.map((c, i) => <VisualLayer key={c.id} clip={c} m={c.media_id ? media[c.media_id] : null} doc={doc} base={i === 0} playhead={playhead} playing={playing} />)}
+          {layers.map((c, i) => <VisualLayer key={c.id} clip={c} m={c.media_id ? media[c.media_id] : null} doc={doc} base={i === 0} playhead={playhead} playing={playing} bypass={bypassGrade} />)}
           {!layers.length && <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">No clip at playhead</div>}
         </div>
         {voices.map(({ clip, track }) => <AudioVoice key={clip.id} clip={clip} track={track} m={clip.media_id ? media[clip.media_id] : null} playhead={playhead} playing={playing} />)}

@@ -158,9 +158,45 @@ def parse_cube_header(text: str) -> Dict[str, object]:
     return {"size": size, "rows": count}
 
 
+def wheel_channels(wheels: Dict) -> Optional[Dict[str, Tuple[float, float, float, float]]]:
+    """Lift / gamma / gain / offset wheels -> per channel (lift, gain, exponent, offset), or None when neutral.
+
+    out = clip( clip(in * (gain - lift) + lift) ^ exponent + offset )
+    Lift moves black, gain moves white, gamma bends the middle, offset shifts everything.
+    The preview applies the same formula with SVG transfer functions, so both match.
+    """
+    if not wheels:
+        return None
+    w = {k: wheels.get(k) or {} for k in ("lift", "gamma", "gain", "offset")}
+    if not any(abs(float(v or 0)) > 1e-4 for x in w.values() for v in x.values()):
+        return None
+    out = {}
+    for ch in ("r", "g", "b"):
+        amt = {k: float(w[k].get("y", 0) or 0) + float(w[k].get(ch, 0) or 0) for k in w}
+        lift = max(-1.0, min(1.0, 0.5 * amt["lift"]))
+        gain = max(0.0, min(4.0, 1.0 + amt["gain"]))
+        exponent = 2.0 ** -max(-2.0, min(2.0, amt["gamma"]))
+        offset = max(-1.0, min(1.0, 0.5 * amt["offset"]))
+        out[ch] = (lift, gain, exponent, offset)
+    return out
+
+
+def wheels_filter(wheels: Dict) -> Optional[str]:
+    ch = wheel_channels(wheels)
+    if not ch:
+        return None
+    expr = {}
+    for c, (lift, gain, exponent, offset) in ch.items():
+        expr[c] = (f"'clip(pow(clip(val/maxval*{gain - lift:.6f}+{lift:.6f}\\,0\\,1)\\,{exponent:.6f})+{offset:.6f}\\,0\\,1)*maxval'")
+    return f"format=gbrp16le,lutrgb=r={expr['r']}:g={expr['g']}:b={expr['b']}"
+
+
 def grade_filters(grade: Dict[str, float]) -> List[str]:
     """Display-referred adjustments applied after the input transform (all non-destructive)."""
     f: List[str] = []
+    wf = wheels_filter(grade.get("wheels") or {})
+    if wf:
+        f.append(wf)
     contrast = float(grade.get("contrast", 0))      # -100..100
     saturation = float(grade.get("saturation", 0))  # -100..100
     highlights = float(grade.get("highlights", 0))  # -100..100

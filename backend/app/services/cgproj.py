@@ -26,6 +26,22 @@ class Keyframe(BaseModel):
     v: float
 
 
+class Wheel(BaseModel):
+    """One colour wheel: a colour push (r, g, b) plus its master ring (y), each -1..1."""
+    r: float = Field(0, ge=-1, le=1)
+    g: float = Field(0, ge=-1, le=1)
+    b: float = Field(0, ge=-1, le=1)
+    y: float = Field(0, ge=-1, le=1)
+
+
+class Wheels(BaseModel):
+    """Primary wheels: lift (shadows), gamma (midtones), gain (highlights), offset (everything)."""
+    lift: Wheel = Wheel()
+    gamma: Wheel = Wheel()
+    gain: Wheel = Wheel()
+    offset: Wheel = Wheel()
+
+
 class Grade(BaseModel):
     input_profile: Optional[str] = None  # override; otherwise the media file's confirmed profile
     exposure: float = Field(0, ge=-4, le=4)  # stops
@@ -38,6 +54,7 @@ class Grade(BaseModel):
     skin_tone: float = Field(0, ge=-100, le=100)
     gamma: float = Field(1.0, ge=0.2, le=5.0)  # midtones: >1 brighter, <1 darker (blacks/whites fixed)
     lut_id: Optional[str] = None  # owner LUT from the Brand Library (validated against input profile)
+    wheels: Wheels = Wheels()
 
 
 class Transform(BaseModel):

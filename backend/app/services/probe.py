@@ -133,6 +133,10 @@ def summarise(path: str, sidecar_xml: Optional[str] = None) -> Dict[str, Any]:
                                                                          "pix_fmt", "r_frame_rate", "avg_frame_rate", "color_transfer",
                                                                          "color_primaries", "color_space", "color_range", "bit_rate",
                                                                          "sample_rate", "channels", "channel_layout", "bits_per_raw_sample")} for s in streams]}}
+    tc = (fmt.get("tags") or {}).get("timecode") or next(((s.get("tags") or {}).get("timecode") for s in streams
+                                                          if (s.get("tags") or {}).get("timecode")), None)
+    if tc:
+        out["probe"]["timecode"] = tc  # camera start timecode: EDL source times are relative to it
     duration = float(fmt.get("duration") or (v or a or {}).get("duration") or 0) or None
     out["duration_s"] = duration
 
