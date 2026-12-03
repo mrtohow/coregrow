@@ -132,7 +132,9 @@ def plan_export(doc: CgProj) -> Dict[str, Any]:
             src_fps = m.get("fps")
             if src_fps and abs(float(Fraction(src_fps)) - fps_f) > 0.01:
                 per_clip[-1]["frame_rate_conversion"] = f"{src_fps} -> {fps}"
-            if c.props.speed != 1:
+            if c.ramped:
+                per_clip[-1]["speed"] = "ramp"
+            elif c.props.speed != 1:
                 per_clip[-1]["speed"] = c.props.speed
 
     upscaled = max_scale > 1.001
@@ -212,7 +214,7 @@ def can_passthrough(doc: CgProj, w: int, h: int, fps: str) -> bool:
     m = doc.media.get(c.media_id or "", {})
     p = c.props
     untouched = (p.opacity == 1 and not p.fade_in and not p.fade_out and not c.effects and not p.keyframes
-                 and p.speed == 1 and p.mask is None and not p.freeze and not p.reverse and not p.transform.rotation
+                 and p.speed == 1 and not p.ramp and p.mask is None and not p.freeze and not p.reverse and not p.transform.rotation
                  and doc.export.loudness == "off"
                  and p.transform.scale == 1 and p.transform.x == 0 and p.transform.y == 0
                  and p.grade.model_dump(exclude={"input_profile"}) == color_grade_zero()
@@ -221,7 +223,7 @@ def can_passthrough(doc: CgProj, w: int, h: int, fps: str) -> bool:
     full = c.in_point == 0 and m.get("duration_s") and abs(c.out_point - m["duration_s"]) < 0.05
     ap = auds[0][1].props if auds else None
     audio_ok = not auds or (auds[0][1].media_id == c.media_id and auds[0][1].in_point == 0 and auds[0][1].start == 0
-                            and ap.volume == 1 and not ap.keyframes and ap.speed == 1 and ap.gain_db == 0
+                            and ap.volume == 1 and not ap.keyframes and ap.speed == 1 and not ap.ramp and ap.gain_db == 0
                             and ap.noise_reduction == 0 and ap.eq.model_dump() == {"low": 0, "mid": 0, "high": 0}
                             and abs(auds[0][1].out_point - c.out_point) < 0.05
                             and not auds[0][1].props.fade_in and not auds[0][1].props.fade_out and auds[0][0].volume == 1)
@@ -404,6 +406,33 @@ def _atempo(speed: float) -> List[str]:
     return out
 
 
+def ramp_setpts(c: ClipDoc) -> str:
+    """setpts for a speed ramp: source time -> timeline time, one linear piece per constant-speed step."""
+    steps = c.ramp_steps()
+    S = "(T-STARTT)"
+    expr, o = None, 0.0
+    pieces = []
+    for a, b, v in steps:
+        pieces.append((a, b, v, o))
+        o += (b - a) / v
+    a, b, v, o = pieces[-1]
+    expr = f"{o:.6f}+({S}-{a:.6f})/{v:.6f}"
+    for a, b, v, o in reversed(pieces[:-1]):
+        expr = f"if(lt({S},{b:.6f}),{o:.6f}+({S}-{a:.6f})/{v:.6f},{expr})"
+    return f"setpts='({expr})/TB'"
+
+
+def ramp_audio(c: ClipDoc, src: str, label: str) -> List[str]:
+    """Speed-ramped audio: split into the ramp's steps, time-stretch each (pitch kept) and join them again."""
+    steps = c.ramp_steps()
+    n = len(steps)
+    lines = [f"{src}asplit={n}" + "".join(f"[{label}s{i}]" for i in range(n))]
+    for i, (a, b, v) in enumerate(steps):
+        lines.append(",".join([f"[{label}s{i}]atrim={a:.6f}:{b:.6f}", "asetpts=PTS-STARTPTS"] + _atempo(v)) + f"[{label}r{i}]")
+    lines.append("".join(f"[{label}r{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[{label}]")
+    return lines
+
+
 def make_mask(mask, w: int, h: int, path: str) -> str:
     """Feathered rectangle/ellipse alpha matte at the clip's rendered size (white = visible)."""
     from PIL import Image, ImageDraw, ImageFilter
@@ -433,7 +462,7 @@ def _loudness(target: str) -> str:
 def audio_filters(c: ClipDoc, track_volume: float) -> List[str]:
     """Per-clip audio chain (timeline-relative time after atempo)."""
     p = c.props
-    chain = (["areverse"] if p.reverse else []) + _atempo(p.speed)
+    chain = (["areverse"] if p.reverse else []) + ([] if c.ramped else _atempo(p.speed))
     if p.noise_reduction > 0:
         chain.append(f"afftdn=nr={6 + p.noise_reduction * 0.3:.1f}:nf=-50:tn=1")
     if p.eq.low:
@@ -606,6 +635,9 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
                 nf = max(1, int(round(c.duration * float(Fraction(fps)))) + 1)
                 chain = [f"[{idx}:v:0]trim=end_frame=1", "setpts=PTS-STARTPTS", f"loop=loop={nf}:size=1:start=0",
                          f"setpts=N/({fps})/TB", f"fps={fps}"]
+            elif c.ramped and not is_image:
+                chain = [f"[{idx}:v:0]"] + (["reverse"] if c.props.reverse else []) + ["setpts=PTS-STARTPTS", ramp_setpts(c), f"fps={fps}"]
+                chain = [chain[0] + ",".join(chain[1:])]
             elif c.props.reverse and not is_image:
                 chain = [f"[{idx}:v:0]reverse", f"setpts=(PTS-STARTPTS)/{speed:.6f}", f"fps={fps}"]
             else:
@@ -723,7 +755,18 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
         for c in track.clips:
             idx = add_input(media_paths[c.media_id], c, False)
             chain = [f"[{idx}:a:0]asetpts=PTS-STARTPTS", "aresample=48000", "aformat=channel_layouts=stereo"]
-            chain += audio_filters(c, track.volume)
+            if c.ramped:  # reverse first (playback order), then the ramp's steps
+                if c.props.reverse:
+                    chain.append("areverse")
+                filters.append(",".join(chain) + f"[ar{a_idx}in]")
+                filters.extend(ramp_audio(c, f"[ar{a_idx}in]", f"ar{a_idx}"))
+                chain = [f"[ar{a_idx}]anull"]
+                c_chain = audio_filters(c, track.volume)
+                if c.props.reverse and c_chain and c_chain[0] == "areverse":
+                    c_chain = c_chain[1:]
+                chain += c_chain
+            else:
+                chain += audio_filters(c, track.volume)
             chain.append(f"adelay={int(round(c.start * 1000))}:all=1")
             filters.append(",".join(chain) + f"[a{a_idx}]")
             buses[bus].append(f"[a{a_idx}]")

@@ -626,11 +626,11 @@ def to_xmeml(doc: cgproj.CgProj, media: Dict[str, dict]) -> bytes:
             ET.SubElement(ci, "start").text = "-1" if crossfade_in else str(_frames(c.start, fpsf))
             ET.SubElement(ci, "end").text = "-1" if crossfade_out else str(_frames(c.end, fpsf))
             ET.SubElement(ci, "in").text = str(_frames(c.in_point, fpsf))
-            ET.SubElement(ci, "out").text = str(_frames(c.in_point + c.duration * c.props.speed, fpsf))
+            ET.SubElement(ci, "out").text = str(_frames(c.in_point + c.duration * c.avg_speed, fpsf))
             file_el(ci, c.media_id)
             filt = []
-            if abs(c.props.speed - 1) > 1e-3:
-                filt.append(("Time Remap", "timeremap", "speed", f"{c.props.speed * 100:.2f}"))
+            if abs(c.avg_speed - 1) > 1e-3:
+                filt.append(("Time Remap", "timeremap", "speed", f"{c.avg_speed * 100:.2f}"))
             if t.kind == "audio" and abs(c.props.volume - 1) > 1e-3:
                 filt.append(("Audio Levels", "audiolevels", "level", f"{c.props.volume:.4f}"))
             if t.kind != "audio" and c.props.opacity < 1:
@@ -675,13 +675,13 @@ def to_edl(doc: cgproj.CgProj, media: Dict[str, dict]) -> str:
         trk = "AA/V" if c.link in linked_audio else "V"
         # an event ends where the dissolve into the next shot starts; the dissolve event carries the overlap
         rec_end = starts[tout[c.id].to_clip] if c.id in tout else c.end
-        src_in, src_out = c.in_point, c.in_point + (rec_end - c.start) * c.props.speed
+        src_in, src_out = c.in_point, c.in_point + (rec_end - c.start) * c.avg_speed
         x = tin.get(c.id)
         n += 1
         if x and x.type in cgproj.OVERLAP_TRANSITIONS and prev is not None:
             pm = media.get(prev.media_id, {})
             preel = re.sub(r"[^A-Za-z0-9]", "", Path(pm.get("filename", "AX")).stem)[:8].upper() or "AX"
-            p_at = prev.in_point + (c.start - prev.start) * prev.props.speed
+            p_at = prev.in_point + (c.start - prev.start) * prev.avg_speed
             lines.append(f"{n:03d}  {preel:<8} {trk:<5} C        {seconds_to_tc(p_at, fps)} {seconds_to_tc(p_at, fps)} "
                          f"{seconds_to_tc(rec_base + c.start, fps)} {seconds_to_tc(rec_base + c.start, fps)}")
             lines.append(f"{n:03d}  {reel:<8} {trk:<5} D    {round(x.duration * _fps_float(fps)):03d} {seconds_to_tc(src_in, fps)} "
@@ -689,8 +689,8 @@ def to_edl(doc: cgproj.CgProj, media: Dict[str, dict]) -> str:
         else:
             lines.append(f"{n:03d}  {reel:<8} {trk:<5} C        {seconds_to_tc(src_in, fps)} {seconds_to_tc(src_out, fps)} "
                          f"{seconds_to_tc(rec_base + c.start, fps)} {seconds_to_tc(rec_base + rec_end, fps)}")
-        if abs(c.props.speed - 1) > 1e-3:
-            lines.append(f"M2   {reel:<8}       {c.props.speed * _fps_float(fps):05.1f}                {seconds_to_tc(src_in, fps)}")
+        if abs(c.avg_speed - 1) > 1e-3:
+            lines.append(f"M2   {reel:<8}       {c.avg_speed * _fps_float(fps):05.1f}                {seconds_to_tc(src_in, fps)}")
         lines.append(f"* FROM CLIP NAME: {m.get('filename', '')}")
         lines.append("")
         prev = c

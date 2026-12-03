@@ -307,3 +307,27 @@ def test_pro_tools_in_the_export_graph(tmp_path):
     with pytest.raises(ValueError):
         TransitionDoc(from_clip="a", to_clip="b", type="spin_cube")
     assert CgProj(**d.model_dump()).markers[0].label == "x"
+
+
+def test_speed_ramp_length_and_export_graph(tmp_path):
+    """A speed ramp sets the clip's length and becomes a piecewise setpts + stepped atempo in the export."""
+    from app.services.cgproj import RampPoint, ramp_steps
+    ramp = [RampPoint(at=0, speed=1), RampPoint(at=0.5, speed=4), RampPoint(at=1, speed=4)]
+    c = ClipDoc(id="r", media_id="m", start=0, out_point=8, props=ClipProps(ramp=ramp))
+    steps = ramp_steps(ramp, 8)
+    assert steps[0][0] == 0 and abs(steps[-1][1] - 8) < 1e-9 and len(steps) == 9
+    assert all(1 <= v <= 4 for _, _, v in steps)
+    assert 1 + 1 < c.duration < 4 + 1  # 4 s ramping 1x->4x, then 4 s at 4x = 1 s
+    assert abs(c.avg_speed * c.duration - 8) < 1e-9
+    assert ClipDoc(media_id="m", start=0, out_point=8, props=ClipProps(ramp=[RampPoint(at=0.3, speed=2)])).duration == 8  # one point is not a ramp
+    med = {"kind": "video", "width": 1920, "height": 1080, "fps": "25/1", "duration_s": 10, "color_profile": "rec709"}
+    a = ClipDoc(media_id="m", start=0, out_point=8, link="L", props=ClipProps(ramp=ramp))
+    d = CgProj(project={"name": "T"}, timeline=TimelineDoc(width=1920, height=1080, fps="25/1"), media={"m": med},
+               tracks=[TrackDoc(kind="video", clips=[c]), TrackDoc(kind="audio", clips=[a])])
+    plan = render.plan_export(d)
+    args = render.build_command(d, {"m": "/x/in.mp4"}, plan, str(tmp_path / "o.mp4"), str(tmp_path))
+    g = open(args[args.index("-/filter_complex") + 1]).read()
+    assert "setpts='(if(lt((T-STARTT)," in g and "asplit=9" in g and "concat=n=9:v=0:a=1" in g
+    assert "atempo=2.0" in g  # 4x needs two chained atempo
+    with pytest.raises(ValueError):
+        ClipDoc(media_id="m", start=0, out_point=8, props=ClipProps(ramp=[RampPoint(at=i / 161, speed=1) for i in range(161)]))

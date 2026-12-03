@@ -55,7 +55,11 @@ export type ClipProps = {
   freeze?: boolean;
   /** play backwards */
   reverse?: boolean;
+  /** speed ramp (2+ points); replaces `speed` when set */
+  ramp?: RampPoint[];
 };
+/** One point of a speed ramp: `at` = fraction (0..1) of the clip's source range played so far. */
+export type RampPoint = { at: number; speed: number };
 /** A title's look and animation (see lib/titles.ts). Older projects may lack the newer fields. */
 export type TitleStyle = {
   font: string; font_style?: string | null; size: number; color: string; box: boolean; box_color: string; box_radius: number;
@@ -97,9 +101,45 @@ export const uid = () =>
   (globalThis.crypto?.randomUUID?.() ?? "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)));
 
 export const VISUAL: TrackKind[] = ["video", "graphics"];
-export const speedOf = (c: Clip) => c.props?.speed || 1;
-/** Length on the timeline (source length ÷ speed). */
-export const dur = (c: Clip) => (c.out_point - c.in_point) / speedOf(c);
+export const ramped = (c: Clip) => (c.props?.ramp?.length ?? 0) >= 2 && !c.props?.freeze;
+const RAMP_SUBSTEPS = 8;
+const smoothstep = (u: number) => u * u * (3 - 2 * u);
+/** A speed ramp as constant-speed steps [srcStart, srcEnd, speed] in source seconds from in_point.
+ *  Must match backend cgproj.ramp_steps exactly, so the timeline and the export agree on lengths. */
+export function rampSteps(ramp: RampPoint[], srcLen: number): [number, number, number][] {
+  const pts = [...ramp].sort((a, b) => a.at - b.at);
+  const out: [number, number, number][] = [];
+  const add = (f0: number, f1: number, v: number) => { if (f1 - f0 > 1e-9) out.push([f0 * srcLen, f1 * srcLen, v]); };
+  add(0, pts[0].at, pts[0].speed);
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (Math.abs(a.speed - b.speed) < 1e-9) { add(a.at, b.at, a.speed); continue; }
+    for (let k = 0; k < RAMP_SUBSTEPS; k++) {
+      const v = a.speed + (b.speed - a.speed) * smoothstep((k + 0.5) / RAMP_SUBSTEPS);
+      add(a.at + (b.at - a.at) * (k / RAMP_SUBSTEPS), a.at + (b.at - a.at) * ((k + 1) / RAMP_SUBSTEPS), v);
+    }
+  }
+  add(pts[pts.length - 1].at, 1, pts[pts.length - 1].speed);
+  return out;
+}
+const stepsOf = (c: Clip) => rampSteps(c.props.ramp!, c.out_point - c.in_point);
+/** Length on the timeline (source length ÷ speed, or summed over a speed ramp). */
+export const dur = (c: Clip) => (ramped(c) ? stepsOf(c).reduce((s, [a, b, v]) => s + (b - a) / v, 0) : (c.out_point - c.in_point) / (c.props?.speed || 1));
+/** Source seconds per timeline second (the average over a ramp). */
+export const speedOf = (c: Clip) => (ramped(c) ? (c.out_point - c.in_point) / dur(c) : c.props?.speed || 1);
+/** Source seconds played `rel` timeline seconds into the clip, and the speed at that moment. */
+export function srcAt(c: Clip, rel: number): { src: number; speed: number } {
+  if (!ramped(c)) return { src: rel * (c.props?.speed || 1), speed: c.props?.speed || 1 };
+  let o = 0;
+  const steps = stepsOf(c);
+  for (const [a, b, v] of steps) {
+    const d = (b - a) / v;
+    if (rel <= o + d) return { src: a + Math.max(0, rel - o) * v, speed: v };
+    o += d;
+  }
+  const last = steps[steps.length - 1];
+  return { src: last[1], speed: last[2] };
+}
 export const end = (c: Clip) => c.start + dur(c);
 export const docDuration = (d: Doc) => Math.max(0, ...d.tracks.flatMap((t) => t.clips.map(end)));
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
@@ -423,11 +463,24 @@ function splitOne(d: Doc, clipId: string, at: number, link: string | null): Doc 
   const f = findClip(d, clipId);
   if (!f || at <= f.clip.start + 0.05 || at >= end(f.clip) - 0.05 || f.track.locked) return d;
   const c = f.clip;
-  const used = (at - c.start) * speedOf(c);
+  const used = srcAt(c, at - c.start).src;
   const cut = c.in_point + used;
   let left: Clip = { ...clone(c), out_point: cut, props: { ...clone(c.props), fade_out: 0 } };
   let right: Clip = { ...clone(c), id: uid(), start: at, in_point: cut, link, props: { ...clone(c.props), fade_in: 0 } };
-  if (c.props.freeze) {  // both halves hold the same frame
+  if (ramped(c)) {  // each half keeps exactly the steps it played, so neither moves nor changes length
+    const L = c.out_point - c.in_point;
+    const half = (s0: number, s1: number) => stepsOf(c).flatMap(([a, b, v]) => {
+      const x0 = Math.max(a, s0), x1 = Math.min(b, s1);
+      return x1 - x0 > 1e-9 ? [{ at: (x0 - s0) / (s1 - s0), speed: v }, { at: (x1 - s0) / (s1 - s0), speed: v }] : [];
+    });
+    left.props.ramp = half(0, used);
+    right.props.ramp = half(used, L);
+    if (c.props.reverse) {  // played backwards: the first half uses the end of the source
+      left = { ...left, in_point: c.out_point - used, out_point: c.out_point };
+      right = { ...right, in_point: c.in_point, out_point: c.out_point - used };
+    }
+  }
+  if (ramped(c)) { /* handled above */ } else if (c.props.freeze) {  // both halves hold the same frame
     left = { ...left, in_point: c.in_point, out_point: c.in_point + used };
     right = { ...right, in_point: c.in_point, out_point: c.in_point + (c.out_point - c.in_point - used) };
   } else if (c.props.reverse) {  // played backwards: the first half uses the end of the source
@@ -764,7 +817,8 @@ export function transitionLook(track: Track, c: Clip, t: number) {
 export function freezeFrame(d: Doc, clipId: string, at: number, length = 2): Doc {
   const f = findClip(d, clipId);
   if (!f || at < f.clip.start - 1e-6 || at > end(f.clip) + 1e-6) return d;
-  const src = Math.min(f.clip.out_point - 0.04, f.clip.in_point + Math.max(0, at - f.clip.start) * speedOf(f.clip));
+  const rel = srcAt(f.clip, Math.max(0, at - f.clip.start)).src;
+  const src = Math.max(f.clip.in_point, Math.min(f.clip.out_point - 0.04, f.clip.props.reverse ? f.clip.out_point - rel : f.clip.in_point + rel));
   let out = at > f.clip.start + 0.02 && at < end(f.clip) - 0.02 ? splitClip(d, clipId, at) : d;
   const shift = (x: number) => (x >= at - 1e-4 ? x + length : x);
   out = {
@@ -775,9 +829,40 @@ export function freezeFrame(d: Doc, clipId: string, at: number, length = 2): Doc
   };
   const still: Clip = {
     id: uid(), media_id: f.clip.media_id, start: at, in_point: src, out_point: src + length, link: null, effects: clone(f.clip.effects),
-    props: { ...clone(f.clip.props), speed: 1, freeze: true, reverse: false, keyframes: {}, fade_in: 0, fade_out: 0, label: "Freeze frame" },
+    props: { ...clone(f.clip.props), speed: 1, ramp: [], freeze: true, reverse: false, keyframes: {}, fade_in: 0, fade_out: 0, label: "Freeze frame" },
   };
   return mapTrack(out, f.track.id, (t) => ({ ...t, clips: [...t.clips, still] }));
+}
+
+/** Ready-made speed ramps (CapCut-style curves). `at` is how far through the clip's footage. */
+export const RAMP_PRESETS: { id: string; name: string; hint: string; ramp: RampPoint[] }[] = [
+  { id: "hero", name: "Hero moment", hint: "Normal, slow right down in the middle, back to normal",
+    ramp: [{ at: 0, speed: 1 }, { at: 0.35, speed: 1 }, { at: 0.5, speed: 0.25 }, { at: 0.65, speed: 1 }, { at: 1, speed: 1 }] },
+  { id: "montage", name: "Montage", hint: "Fast, a slow beat in the middle, fast again",
+    ramp: [{ at: 0, speed: 3 }, { at: 0.4, speed: 3 }, { at: 0.5, speed: 0.5 }, { at: 0.6, speed: 3 }, { at: 1, speed: 3 }] },
+  { id: "bullet", name: "Bullet time", hint: "Quick in, almost frozen, quick out",
+    ramp: [{ at: 0, speed: 2 }, { at: 0.42, speed: 2 }, { at: 0.5, speed: 0.15 }, { at: 0.58, speed: 2 }, { at: 1, speed: 2 }] },
+  { id: "flash_in", name: "Flash in", hint: "Starts fast and settles to normal",
+    ramp: [{ at: 0, speed: 5 }, { at: 0.4, speed: 1 }, { at: 1, speed: 1 }] },
+  { id: "flash_out", name: "Flash out", hint: "Normal, then speeds away at the end",
+    ramp: [{ at: 0, speed: 1 }, { at: 0.6, speed: 1 }, { at: 1, speed: 5 }] },
+  { id: "slow_end", name: "Slow finish", hint: "Normal, easing into slow motion",
+    ramp: [{ at: 0, speed: 1 }, { at: 0.55, speed: 1 }, { at: 1, speed: 0.3 }] },
+  { id: "jump", name: "Jump cut", hint: "Bursts of fast forward between normal parts",
+    ramp: [{ at: 0, speed: 1 }, { at: 0.25, speed: 1 }, { at: 0.3, speed: 6 }, { at: 0.45, speed: 6 }, { at: 0.5, speed: 1 }, { at: 0.75, speed: 1 }, { at: 0.8, speed: 6 }, { at: 1, speed: 6 }] },
+];
+
+/** Set (or clear, with null) a clip's speed ramp, on its linked clips too. Fails if it would run into the next clip. */
+export function setRamp(d: Doc, clipId: string, ramp: RampPoint[] | null): Doc {
+  let out = d;
+  for (const id of linkedIds(d, clipId)) {
+    const f = findClip(out, id);
+    if (!f || f.track.locked) return d;
+    const n: Clip = { ...f.clip, props: { ...f.clip.props, ramp: ramp ? [...ramp].sort((a, b) => a.at - b.at) : [], ...(ramp ? { freeze: false } : {}) } };
+    if (!fits(f.track, n.start, dur(n), id)) throw new Error("The ramped clip would run into the next clip. Make room after it first.");
+    out = updateClip(out, id, () => n);
+  }
+  return out;
 }
 
 /** Play a clip (and its linked sound) backwards, or forwards again. */
@@ -797,4 +882,20 @@ export function updateMarker(d: Doc, i: number, patch: Partial<Marker>): Doc {
 }
 export function removeMarker(d: Doc, i: number): Doc {
   return { ...d, markers: (d.markers || []).filter((_, j) => j !== i) };
+}
+
+// ---------------------------------------------------------------- stickers / overlays
+/** Put an image (sticker, shape, emoji, logo) on a graphics track at `at`, above the picture, smaller and centred.
+ *  Uses the first unlocked graphics track with room, or adds a new one on top. */
+export function addOverlay(d: Doc, m: MediaLike, at: number, length = 3, scale = 0.3): Doc {
+  let doc = d;
+  let t = doc.tracks.find((x) => x.kind === "graphics" && !x.locked && fits(x, at, length));
+  if (!t) {
+    const nd = addTrack(doc, "graphics", "Stickers");
+    t = nd.tracks.find((x) => !doc.tracks.some((o) => o.id === x.id))!;
+    doc = nd;
+  }
+  const clip: Clip = { id: uid(), media_id: m.id, start: Math.max(0, at), in_point: 0, out_point: length, link: null, effects: [],
+    props: { ...defaultProps(), transform: { x: 0, y: 0, scale, rotation: 0, fit: "fit" }, label: (m.filename || "Sticker").replace(/\.png$/i, "") } };
+  return mapTrack(doc, t.id, (x) => ({ ...x, clips: [...x.clips, clip] }));
 }

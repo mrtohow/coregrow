@@ -308,3 +308,43 @@ test("pro tools: new transitions overlap, keyframes interpolate, freeze inserts 
   const parts = r.tracks.find((t) => t.kind === "video")!.clips.sort((x, y) => x.start - y.start);
   assert.deepEqual(parts.map((x) => [x.in_point, x.out_point]), [[7, 10], [0, 7]]);
 });
+
+test("speed ramps: lengths match the export, splitting keeps every frame in place, overlays land on a graphics track", async () => {
+  const { RAMP_PRESETS, addOverlay, defaultProps, dur, setRamp, srcAt } = await import("../lib/cgproj.ts");
+  const mk = (len: number, ramp: any[]) => ({ id: "c", media_id: "m", start: 0, in_point: 0, out_point: len, link: null, effects: [], props: { ...defaultProps(), ramp } }) as any;
+  // the same numbers backend/app/services/cgproj.py gives (ClipDoc.duration)
+  assert.ok(Math.abs(dur(mk(8, [{ at: 0, speed: 1 }, { at: 0.5, speed: 4 }, { at: 1, speed: 4 }])) - 2.986889229780025) < 1e-9);
+  assert.ok(Math.abs(dur(mk(6, RAMP_PRESETS.find((p) => p.id === "hero")!.ramp)) - 7.7764006136040456) < 1e-9);
+  assert.equal(dur(mk(8, [{ at: 0.5, speed: 2 }])), 8);  // one point is not a ramp
+  // srcAt runs from 0 to the full source length
+  const c = mk(8, [{ at: 0, speed: 1 }, { at: 0.5, speed: 4 }, { at: 1, speed: 4 }]);
+  assert.equal(srcAt(c, 0).src, 0);
+  assert.ok(Math.abs(srcAt(c, dur(c)).src - 8) < 1e-9);
+  assert.ok(srcAt(c, 0.1).speed < srcAt(c, dur(c) - 0.1).speed);
+
+  let d = addMedia(empty(), clipVid, 0, "linked");
+  const v = d.tracks.find((t) => t.kind === "video")!.clips[0];
+  d = setRamp(d, v.id, RAMP_PRESETS.find((p) => p.id === "montage")!.ramp);
+  const vv = findClip(d, v.id)!.clip;
+  const a = d.tracks.find((t) => t.kind === "audio")!.clips[0];
+  assert.ok(Math.abs(dur(a) - dur(vv)) < 1e-9 && dur(vv) < 10);  // linked sound ramps too
+  const total = dur(vv), cutAt = total * 0.47, srcCut = srcAt(vv, cutAt).src;
+  d = splitClip(d, v.id, cutAt);
+  const parts = d.tracks.find((t) => t.kind === "video")!.clips.sort((x, y) => x.start - y.start);
+  assert.equal(parts.length, 2);
+  assert.ok(Math.abs(end(parts[0]) - cutAt) < 1e-6 && Math.abs(end(parts[1]) - total) < 1e-6);
+  assert.ok(Math.abs(parts[1].in_point - srcCut) < 1e-9);
+  // a ramp that would run into the next clip is refused
+  let d2 = addMedia(empty(), clipVid, 0, "video_only");
+  d2 = addMedia(d2, clipVid, 10, "video_only");
+  const first = d2.tracks.find((t) => t.kind === "video")!.clips.sort((x, y) => x.start - y.start)[0];
+  assert.throws(() => setRamp(d2, first.id, [{ at: 0, speed: 0.5 }, { at: 1, speed: 0.5 }]));
+
+  const sticker = { id: "st", kind: "image", filename: "sticker-emoji-1f525.png", width: 1024, height: 1024 };
+  let d3 = addOverlay(empty(), sticker, 2);
+  d3 = addOverlay(d3, sticker, 3);  // overlaps the first: goes onto a second graphics track
+  const g = d3.tracks.filter((t) => t.kind === "graphics");
+  assert.equal(g.length, 2);
+  assert.equal(g[0].clips[0].props.transform.scale, 0.3);
+  assert.equal(g[0].clips[0].props.label, "sticker-emoji-1f525");
+});

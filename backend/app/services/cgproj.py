@@ -129,6 +129,42 @@ class EQ(BaseModel):
     high: float = Field(0, ge=-15, le=15)  # dB shelf at 8 kHz
 
 
+class RampPoint(BaseModel):
+    """One point of a speed ramp: `at` is the fraction (0..1) of the clip's source range played so far."""
+    at: float = Field(ge=0, le=1)
+    speed: float = Field(ge=0.1, le=16)
+
+
+RAMP_SUBSTEPS = 8  # a change of speed between two points is played as this many eased steps
+
+
+def _smoothstep(u: float) -> float:
+    return u * u * (3 - 2 * u)
+
+
+def ramp_steps(ramp: List["RampPoint"], src_len: float) -> List[tuple]:
+    """Speed ramp as constant-speed steps (src_start, src_end, speed) in seconds of source from in_point.
+    The frontend (lib/cgproj.ts rampSteps) uses exactly the same steps, so lengths agree everywhere."""
+    pts = sorted(ramp, key=lambda p: p.at)
+    out: List[tuple] = []
+
+    def add(f0: float, f1: float, v: float):
+        if f1 - f0 > 1e-9:
+            out.append((f0 * src_len, f1 * src_len, v))
+
+    add(0.0, pts[0].at, pts[0].speed)
+    for a, b in zip(pts, pts[1:]):
+        if abs(a.speed - b.speed) < 1e-9:
+            add(a.at, b.at, a.speed)
+            continue
+        for k in range(RAMP_SUBSTEPS):
+            u0, u1 = k / RAMP_SUBSTEPS, (k + 1) / RAMP_SUBSTEPS
+            v = a.speed + (b.speed - a.speed) * _smoothstep((k + 0.5) / RAMP_SUBSTEPS)
+            add(a.at + (b.at - a.at) * u0, a.at + (b.at - a.at) * u1, v)
+    add(pts[-1].at, 1.0, pts[-1].speed)
+    return out
+
+
 class ClipProps(BaseModel):
     opacity: float = Field(1.0, ge=0, le=1)
     volume: float = Field(1.0, ge=0, le=4)
@@ -136,6 +172,7 @@ class ClipProps(BaseModel):
     eq: EQ = EQ()
     noise_reduction: float = Field(0, ge=0, le=100)  # 0 = off
     speed: float = Field(1.0, ge=0.1, le=16)  # <1 slow motion, >1 fast; audio keeps its pitch
+    ramp: List[RampPoint] = []  # speed ramp (2+ points); replaces `speed` when set
     mask: Optional[Mask] = None
     fade_in: float = Field(0, ge=0)
     fade_out: float = Field(0, ge=0)
@@ -164,9 +201,23 @@ class ClipDoc(BaseModel):
         return self.out_point - self.in_point
 
     @property
+    def ramped(self) -> bool:
+        return len(self.props.ramp) >= 2 and not self.props.freeze
+
+    def ramp_steps(self) -> List[tuple]:
+        return ramp_steps(self.props.ramp, self.source_duration)
+
+    @property
     def duration(self) -> float:
-        """Length on the timeline (source length divided by speed)."""
+        """Length on the timeline (source length divided by speed, or summed over a speed ramp)."""
+        if self.ramped:
+            return sum((b - a) / v for a, b, v in self.ramp_steps())
         return (self.out_point - self.in_point) / (self.props.speed or 1.0)
+
+    @property
+    def avg_speed(self) -> float:
+        """Source seconds per timeline second (what other editors get for a ramped clip)."""
+        return self.source_duration / self.duration if self.ramped else (self.props.speed or 1.0)
 
     @property
     def end(self) -> float:
@@ -176,6 +227,8 @@ class ClipDoc(BaseModel):
     def check(self):
         if self.out_point <= self.in_point:
             raise ValueError("Clip out point must be after in point")
+        if len(self.props.ramp) > 160:
+            raise ValueError("A speed ramp can have at most 160 points")
         for k in self.props.keyframes:
             if k not in KEYFRAME_PROPS:
                 raise ValueError(f"Keyframes are not supported for '{k}'")

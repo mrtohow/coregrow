@@ -3,7 +3,7 @@ import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { timecode } from "@/lib/format";
 import { titleFrame } from "@/lib/titles";
-import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, speedOf, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
+import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, srcAt, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
 
 /**
  * Preview monitor. Every visible picture track is a layer (picture-in-picture, opacity,
@@ -92,17 +92,18 @@ function useSync(ref: React.RefObject<HTMLMediaElement | null>, clip: Clip, play
   useEffect(() => {
     const v = ref.current;
     if (!v || !src) return;
-    const sp = speedOf(clip);
+    const at = srcAt(clip, Math.max(0, playhead - clip.start));
+    const sp = at.speed;
     // a frozen or reversed clip cannot simply play: hold it paused and step it to the right frame
     const still = clip.props.freeze || clip.props.reverse;
     if (!still && Math.abs(v.playbackRate - sp) > 1e-3) v.playbackRate = Math.min(16, Math.max(0.0625, sp));
     const want = clip.props.freeze ? clip.in_point
-      : clip.props.reverse ? Math.max(clip.in_point, clip.out_point - (playhead - clip.start) * sp)
-      : clip.in_point + (playhead - clip.start) * sp;
+      : clip.props.reverse ? Math.max(clip.in_point, clip.out_point - at.src)
+      : clip.in_point + at.src;
     if (Math.abs(v.currentTime - want) > (playing && !still ? 0.35 : clip.props.reverse && playing ? 0.12 : 0.04)) v.currentTime = want;
     if (playing && !still && v.paused) v.play().catch(() => {});
     if ((!playing || still) && !v.paused) v.pause();
-  }, [playhead, playing, clip.id, clip.in_point, clip.out_point, clip.start, clip.props.speed, clip.props.freeze, clip.props.reverse, src]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playhead, playing, clip.id, clip.in_point, clip.out_point, clip.start, clip.props.speed, JSON.stringify(clip.props.ramp || []), clip.props.freeze, clip.props.reverse, src]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 function fadeGain(c: Clip, t: number) {

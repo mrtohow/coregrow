@@ -7,13 +7,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
 import { filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
-  addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
+  addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
   duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, DeleteButton, ErrorBox, Loading, Select, Textarea } from "../ui";
 import { timecode } from "@/lib/format";
 import { ColorPage } from "./ColorPage";
 import { ExportPanel } from "./ExportPanel";
+import { StickersPanel } from "./StickersPanel";
 import { EffectsPanel } from "./EffectsPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
@@ -83,7 +84,7 @@ export function Editor({ projectId }: { projectId: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
-  const [panel, setPanel] = useState<"media" | "effects" | "text" | "ai" | "captions">("media");
+  const [panel, setPanel] = useState<"media" | "effects" | "text" | "stickers" | "ai" | "captions">("media");
   const [page, setPage] = useState<Page>("edit");
   const goPage = (pg: Page) => { setPage(pg); setShowExport(false); try { localStorage.setItem("cg-editor-page", pg); } catch {} };
   useEffect(() => { const v = localStorage.getItem("cg-editor-page") as Page | null; if (v && PAGES.some(([p]) => p === v)) setPage(v); }, []);
@@ -232,7 +233,7 @@ export function Editor({ projectId }: { projectId: string }) {
       // ↑ / ↓: previous / next edit point (on the Color page: previous / next clip)
       if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !mod && doc) {
         e.preventDefault();
-        const pts = Array.from(new Set(doc.tracks.flatMap((t) => (t.kind === "audio" && page === "color" ? [] : t.clips.flatMap((c) => [c.start, c.start + (c.out_point - c.in_point) / (c.props.speed || 1)]))))).sort((a, b) => a - b);
+        const pts = Array.from(new Set(doc.tracks.flatMap((t) => (t.kind === "audio" && page === "color" ? [] : t.clips.flatMap((c) => [c.start, end(c)]))))).sort((a, b) => a - b);
         const next = e.key === "ArrowDown" ? pts.find((x) => x > playhead + 1e-3) : [...pts].reverse().find((x) => x < playhead - 1e-3);
         if (next !== undefined) { setPlaying(false); setPlayhead(next); if (page === "color") setSelected(null); }
         return;
@@ -284,7 +285,7 @@ export function Editor({ projectId }: { projectId: string }) {
   /** ⌘K cuts the selected clip (and its linked sound) at the playhead; ⇧⌘K or nothing selected cuts every track. */
   function cutAtPlayhead(all = false) {
     if (!doc) return;
-    if (!all && selected) { const f = findClip(doc, selected); if (f && f.clip.start < playhead && playhead < f.clip.start + (f.clip.out_point - f.clip.in_point) / (f.clip.props.speed || 1)) { change(splitClip(doc, selected, playhead)); return; } }
+    if (!all && selected) { const f = findClip(doc, selected); if (f && f.clip.start < playhead && playhead < end(f.clip)) { change(splitClip(doc, selected, playhead)); return; } }
     change(splitAllAt(doc, playhead));
   }
 
@@ -446,7 +447,7 @@ export function Editor({ projectId }: { projectId: string }) {
           {/* left panel */}
           <aside className="row-span-1 hidden min-h-0 flex-col border-r border-ink-700 bg-ink-900 lg:flex">
             <div className="flex border-b border-ink-700 text-xs">
-              {(["media", "effects", "text", "ai", "captions"] as const).map((p) => (
+              {(["media", "effects", "text", "stickers", "ai", "captions"] as const).map((p) => (
                 <button key={p} onClick={() => setPanel(p)} className={`flex-1 py-2 capitalize ${panel === p ? "border-b-2 border-brand-500 text-ink-50" : "text-ink-300"}`}>{p === "ai" ? "AI editor" : p}</button>
               ))}
             </div>
@@ -464,6 +465,8 @@ export function Editor({ projectId }: { projectId: string }) {
                 </div>
               )}
               {(panel === "effects" || panel === "text") && <EffectsPanel key={panel} mode={panel} doc={doc} selected={selected} playhead={playhead} onChange={change} onSelect={(id) => { setSelected(id); setSelectedTrack(null); }} onToast={setToast} />}
+              {panel === "stickers" && <StickersPanel projectId={projectId} media={mediaQ.data || []} onToast={setToast}
+                onPlace={(m) => { const cur = docRef.current; if (cur) { change(addOverlay(cur, m, playhead)); mediaQ.reload(); } }} />}
               {panel === "captions" && <CaptionsPanel doc={doc} playhead={playhead} onChange={change} />}
             </div>
           </aside>

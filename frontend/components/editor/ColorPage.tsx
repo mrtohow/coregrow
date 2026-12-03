@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, ClipboardCopy, ClipboardPaste, Copy, Layers,
 import { PointerEvent as RPointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "@/lib/api";
 import {
-  activeVisual, Clip, defaultProps, Doc, end, findClip, Grade, neutralWheels, puckToRgb, rgbToPuck, Track, updateClip, Wheel, WheelName,
+  activeVisual, Clip, defaultProps, Doc, end, findClip, srcAt, Grade, neutralWheels, puckToRgb, rgbToPuck, Track, updateClip, Wheel, WheelName,
 } from "@/lib/cgproj";
 import { PROFILE_LABEL, timecode } from "@/lib/format";
 import { Badge, Button, Select } from "../ui";
@@ -39,7 +39,7 @@ export function ColorPage(p: {
   const g = clip?.props.grade;
   const profile = g?.input_profile || m?.color_profile || "rec709";
   const compatible = p.luts.filter((l) => l.value?.input_profile === profile);
-  const srcT = clip ? clip.in_point + Math.min(Math.max(0, playhead - clip.start), end(clip) - clip.start - 0.01) * (clip.props.speed || 1) : 0;
+  const srcT = clip ? clip.in_point + srcAt(clip, Math.min(Math.max(0, playhead - clip.start), end(clip) - clip.start - 0.01)).src : 0;
   const idx = clip ? strip.findIndex((s) => s.c.id === clip.id) : -1;
 
   const setGrade = (fn: (g: Grade) => Grade) => clip && p.onChange(updateClip(doc, clip.id, (c) => ({ ...c, props: { ...c.props, grade: fn(c.props.grade) } })));

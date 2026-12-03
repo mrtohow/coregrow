@@ -1,11 +1,12 @@
 "use client";
 import { ArrowDown, ArrowUp, Link2, Plus, Trash2, Unlink } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Clip, Doc, findClip, Fit, fits, frameAll, freezeFrame, linkedIds, Mask, setReverse, setSequenceSize, setTransition, moveTrack, removeTrack, toggleTransition, Track, TRANSITION_LIST, transitionName, unlink, updateClip, updateGroup } from "@/lib/cgproj";
+import { Clip, Doc, dur, findClip, Fit, fits, frameAll, freezeFrame, ramped, RampPoint, setRamp, srcAt, linkedIds, Mask, setReverse, setSequenceSize, setTransition, moveTrack, removeTrack, toggleTransition, Track, TRANSITION_LIST, transitionName, unlink, updateClip, updateGroup } from "@/lib/cgproj";
 import { api, API_URL } from "@/lib/api";
 import { PROFILE_LABEL } from "@/lib/format";
 import { styleOf } from "@/lib/titles";
 import { TitleControls } from "./TitleControls";
+import { SpeedRamp } from "./SpeedRamp";
 import { uploadFile } from "@/lib/upload";
 import { Badge, Button, Input, Label, Select, Textarea } from "../ui";
 
@@ -86,7 +87,10 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
             <Button size="sm" variant="ghost" onClick={() => onChange(unlink(doc, clip.id))} title="Separate picture and sound"><Unlink className="h-3 w-3" /> Unlink</Button>
           </div>
         )}
-        {clip.media_id && m?.kind !== "image" && (
+        {clip.media_id && m?.kind !== "image" && ramped(clip) && (
+          <p className="text-[11px] text-ink-300">Speed: ramp (see Speed ramp below).</p>
+        )}
+        {clip.media_id && m?.kind !== "image" && !ramped(clip) && (
           <div>
             <Slider label="Speed" reset={1} value={p.speed || 1} min={0.1} max={4} step={0.05} unit="×" onChange={setSpeed} />
             <div className="mt-1 flex flex-wrap gap-1">{[0.25, 0.5, 1, 2, 4].map((v) => <button key={v} className="rounded bg-ink-800 px-1.5 text-[10px] hover:bg-ink-700" onClick={() => setSpeed(v)}>{v}×</button>)}</div>
@@ -124,13 +128,20 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
               : null}
           </Section>
       )}
+      {clip.media_id && m?.kind !== "image" && !p.freeze && (
+        <Section title="Speed ramp">
+          <SpeedRamp clip={clip} onRamp={(r: RampPoint[] | null) => {
+            try { setErr(null); onChange(setRamp(doc, clip.id, r)); } catch (e: any) { setErr(e.message); }
+          }} />
+        </Section>
+      )}
       {visual && clip.media_id && m?.kind !== "image" && (
         <Section title="Freeze & reverse">
           {p.freeze ? (
             <p className="text-[11px] text-ink-300">This clip is a freeze frame: it holds one picture for {(clip.out_point - clip.in_point).toFixed(2)}s. Drag its end on the timeline to make it longer or shorter.</p>
           ) : (
             <>
-              <Button size="sm" variant="secondary" className="w-full" disabled={playhead < clip.start || playhead > clip.start + (clip.out_point - clip.in_point) / (p.speed || 1)}
+              <Button size="sm" variant="secondary" className="w-full" disabled={playhead < clip.start || playhead > clip.start + dur(clip)}
                 onClick={() => onChange(freezeFrame(doc, clip.id, playhead, 2))}
                 title="Hold the frame under the playhead for 2 seconds; everything after it moves along">Freeze frame at playhead (2s)</Button>
               <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={!!p.reverse} onChange={(e) => onChange(setReverse(doc, clip.id, e.target.checked))} /> Play backwards (reverse)</label>
@@ -190,7 +201,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
             <Slider label="Skin tone" value={g.skin_tone} min={-100} max={100} onChange={(v) => setG("skin_tone", v)} />
             <LutPicker profile={profile} luts={luts} compatible={compatibleLuts} value={g.lut_id || null}
               onPick={(id) => setG("lut_id", id)} onUploaded={(id) => { onLutsChanged(); setG("lut_id", id); }} />
-            {m && (m.kind === "video" || m.kind === "image") && <ExactFrame mediaId={m.id} grade={g} t={clip.in_point + rel * (p.speed || 1)} />}
+            {m && (m.kind === "video" || m.kind === "image") && <ExactFrame mediaId={m.id} grade={g} t={clip.in_point + srcAt(clip, rel).src} />}
           </Section>
           {visual && <Section title="Video transition">
             <p className="text-[11px] text-ink-400">Goes between this clip and the next one on the same track.</p>
