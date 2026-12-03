@@ -28,8 +28,10 @@ export const NAV: NavEntry[] = [
     { href: "/calendar", label: "Content Calendar", icon: CalendarDays, hint: "What goes out, and when" },
     { href: "/publishing", label: "Publishing", icon: Send, hint: "Scheduled and published posts" },
   ] },
-  { href: "/design", label: "Design Studio", icon: Palette },
-  { href: "/video", label: "Video Editor", icon: Clapperboard },
+  { label: "Creative Studio", icon: Palette, items: [
+    { href: "/design", label: "Design Studio", icon: Palette, hint: "Graphics and branded images" },
+    { href: "/video", label: "Video Editor", icon: Clapperboard, hint: "Edit, colour and export videos" },
+  ] },
   { label: "Workspace & Settings", icon: Settings, items: [
     { href: "/settings", label: "Settings", icon: Settings, hint: "Account, AI keys and social accounts" },
     { href: "/brand", label: "Brand Library", icon: BookImage, hint: "Logos, colours, fonts and LUTs" },
