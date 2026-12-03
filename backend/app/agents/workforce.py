@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.models import (AgentRun, AITask, AnalyticsRecord, Approval, BrandAsset, ContentCalendarEntry, ContentItem,
                         MediaFile, Notification, Profile, Project, PublishedPost, Timeline, utcnow)
 from app.services import autoedit, cgproj, design
+from app.services.media import in_project
 from app.services.storage import ensure_local, get_storage
 
 PHILOSOPHY = "We Listen. We Seek the Solution. We Share the Success."
@@ -265,7 +266,7 @@ def _project_media(ctx: Ctx, p: Dict[str, Any]) -> List[MediaFile]:
     pid = p.get("project_id") or ctx.project_id
     if not pid:
         raise ValueError("This step needs a project with uploaded footage (open the AI Command from a project or name one)")
-    ms = ctx.db.query(MediaFile).filter(MediaFile.project_id == pid, MediaFile.owner_id == ctx.owner_id,
+    ms = ctx.db.query(MediaFile).filter(in_project(pid), MediaFile.owner_id == ctx.owner_id,
                                         MediaFile.kind == "video").order_by(MediaFile.filename).all()
     if not ms:
         raise ValueError("No video footage has been uploaded to this project yet")

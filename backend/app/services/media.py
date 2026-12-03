@@ -84,6 +84,14 @@ def ingest_file(db: Session, owner_id: str, local_path: str, filename: str, proj
     return m
 
 
+def in_project(project_id: str):
+    """Filter for media in a project: uploaded to it, or linked to it later (the same file uploaded again in
+    another project is stored once and linked, so MediaFile.project_id alone misses it)."""
+    from sqlalchemy import or_, select
+    return or_(MediaFile.project_id == project_id,
+               MediaFile.id.in_(select(ProjectAsset.media_file_id).where(ProjectAsset.project_id == project_id)))
+
+
 def link_to_project(db: Session, m: MediaFile, project_id: str) -> None:
     if not db.query(ProjectAsset).filter_by(project_id=project_id, media_file_id=m.id).first():
         db.add(ProjectAsset(project_id=project_id, media_file_id=m.id, kind="media", label=m.filename))

@@ -69,6 +69,29 @@ def test_resumable_upload_and_quota(auth, tmp_path):
     assert auth.post(f"{API}/uploads", json={"filename": "evil.exe", "size_bytes": 10}).status_code == 400
 
 
+def test_same_file_uploaded_again_in_a_project_shows_in_that_project(auth, tmp_path):
+    """A file first uploaded outside a project is stored once; uploading it again inside a project must
+    make it appear in that project's media (it used to finish 'done' and show nothing)."""
+    f = tmp_path / "logo.png"
+    f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 500)
+
+    def send(project_id):
+        r = auth.post(f"{API}/uploads", json={"filename": f.name, "size_bytes": f.stat().st_size, "project_id": project_id}).json()
+        auth.put(f"{API}/uploads/{r['upload_id']}/chunks/0", content=f.read_bytes())
+        return auth.post(f"{API}/uploads/{r['upload_id']}/complete").json()
+
+    first = send(None)
+    a = auth.post(f"{API}/projects", json={"name": "intro"}).json()["id"]
+    b = auth.post(f"{API}/projects", json={"name": "other"}).json()["id"]
+    assert auth.get(f"{API}/media", params={"project_id": a}).json() == []
+    again = send(a)
+    assert again["id"] == first["id"]  # still stored once
+    assert [m["id"] for m in auth.get(f"{API}/media", params={"project_id": a}).json()] == [first["id"]]
+    assert auth.get(f"{API}/media", params={"project_id": b}).json() == []  # not in other projects
+    counts = {p["id"]: p["media_count"] for p in auth.get(f"{API}/projects").json()}
+    assert counts[a] == 1 and counts[b] == 0
+
+
 def test_wrong_chunk_size_rejected(auth):
     r = auth.post(f"{API}/uploads", json={"filename": "a.wav", "size_bytes": 1000}).json()
     assert auth.put(f"{API}/uploads/{r['upload_id']}/chunks/0", content=b"x" * 10).status_code == 400

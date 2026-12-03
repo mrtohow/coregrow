@@ -13,6 +13,7 @@ from app.db import get_db
 from app.deps import audit, current_user, require_role
 from app.models import ContentItem, MediaFile, Project, ProjectAsset, RenderJob, Timeline, TimelineVersion, User, utcnow
 from app.services import cgproj, render
+from app.services.media import in_project
 from app.services.storage import get_storage
 from app.worker import enqueue
 
@@ -58,7 +59,7 @@ def list_projects(status: Optional[str] = "active", db: Session = Depends(get_db
     projects.sort(key=lambda p: max(filter(None, [_aware(p.last_opened_at), _aware(p.updated_at)])), reverse=True)
     for p in projects:
         d = ser(p)
-        d["media_count"] = db.query(MediaFile).filter_by(project_id=p.id).count()
+        d["media_count"] = db.query(MediaFile).filter(in_project(p.id)).count()
         d["timelines"] = [{"id": t.id, "name": t.name, "width": t.width, "height": t.height, "fps": t.fps} for t in p.timelines]
         out.append(d)
     return out
@@ -217,7 +218,7 @@ def create_timeline(pid: str, body: TimelineIn, db: Session = Depends(get_db), u
     w, h, fps = 1920, 1080, "25/1"
     if body.from_media:
         w, h, fps = cgproj.default_timeline_settings(
-            db.query(MediaFile).filter_by(project_id=p.id, kind="video").order_by(MediaFile.created_at).all())
+            db.query(MediaFile).filter(in_project(p.id), MediaFile.kind == "video").order_by(MediaFile.created_at).all())
     t = Timeline(project_id=p.id, name=body.name, width=w, height=h, fps=fps)
     db.add(t)
     db.flush()

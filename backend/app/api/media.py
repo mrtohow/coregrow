@@ -16,7 +16,7 @@ from app.db import get_db
 from app.deps import audit, current_user, require_role
 from app.models import MediaFile, Project, TimelineClip, UploadSession, User
 from app.services import color
-from app.services.media import ingest_file, quota_for, safe_name, storage_used, validate_filename
+from app.services.media import in_project, ingest_file, quota_for, safe_name, storage_used, validate_filename
 from app.services.storage import ensure_local, get_storage, verify_download
 from app.worker import enqueue
 
@@ -147,7 +147,7 @@ def list_media(project_id: Optional[str] = None, kind: Optional[str] = None, db:
                user: User = Depends(current_user)):
     q = db.query(MediaFile).filter(MediaFile.owner_id == user.id)
     if project_id:
-        q = q.filter(MediaFile.project_id == project_id)
+        q = q.filter(in_project(project_id))
     if kind:
         q = q.filter(MediaFile.kind == kind)
     return [media_out(m) for m in q.order_by(MediaFile.created_at.desc()).limit(20000).all()]
