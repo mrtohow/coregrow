@@ -1,13 +1,13 @@
 "use client";
 import {
-  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, FileText, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, FileText, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, AudioWaveform, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
-import { filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
+import { fileKey, filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
-  addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
+  addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia, dropMediaGroup, syncGroups,
   allClipIds, CaptionStyle, DEFAULT_CAPTION_STYLE, deleteClips, duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, DeleteButton, ErrorBox, Input, Loading, Select, Textarea } from "../ui";
@@ -25,6 +25,7 @@ import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
 import { LiveTimecode, Preview } from "./Preview";
 import { Timeline } from "./Timeline";
+import { SyncDialog } from "./SyncDialog";
 
 const HISTORY = 200;
 /** Compare documents ignoring the server version counter (undo can bring back an older one). */
@@ -93,6 +94,7 @@ export function Editor({ projectId }: { projectId: string }) {
   const [recovery, setRecovery] = useState<{ doc: Doc; at: number } | null>(null);
   const [importReport, setImportReport] = useState<any | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [showSync, setShowSync] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [panel, setPanel] = useState<PanelId>("media");
@@ -215,13 +217,15 @@ export function Editor({ projectId }: { projectId: string }) {
   useEffect(() => { if (!toast) return; const h = setTimeout(() => setToast(null), 7000); return () => clearTimeout(h); }, [toast]);
 
   /** Media dropped or added: tracks are created automatically; the first video sets the sequence. */
-  const placeMedia = useCallback((mediaId: string, at: number | null, trackId: string | null) => {
+  const placeMedia = useCallback((mediaId: string, at: number | null, trackId: string | null, newTrack = false) => {
     const m = media[mediaId];
     const cur = docRef.current;
     if (!m || !cur) return;
     if (m.status !== "ready") { setToast(`${m.filename} is still being analysed — add it when it is ready.`); return; }
     const auto = autoSequence(cur, m);
-    const next = at === null ? addMedia(auto.doc, m, liveNow(), audioMode) : dropMedia(auto.doc, m, at, { trackId: trackId ?? undefined, audio: audioMode });
+    const next = at === null ? addMedia(auto.doc, m, liveNow(), audioMode)
+      : newTrack ? dropMediaGroup(auto.doc, [m], at, { newTrack: true, audio: audioMode })
+      : dropMedia(auto.doc, m, at, { trackId: trackId ?? undefined, audio: audioMode });
     change(next);
     const created = next.tracks.length - cur.tracks.length;
     const parts = [];
@@ -230,6 +234,47 @@ export function Editor({ projectId }: { projectId: string }) {
     if (m.kind === "video" && !m.audio?.codec) parts.push("this clip has no audio");
     if (parts.length) setToast(parts.join(" · "));
   }, [media, playhead, audioMode, change]);
+
+  /**
+   * Files dragged from Finder onto the timeline: they upload into the project and, once each is analysed, go
+   * into the sequence where they were dropped (in drop order, on new tracks when dropped below the tracks).
+   */
+  type Pending = { at: number; trackId: string | null; newTrack: boolean; keys: string[]; got: Record<string, string | null>; names: Record<string, string> };
+  const pending = useRef<Pending[]>([]);
+  const [pendingTick, setPendingTick] = useState(0);
+  const dropFiles = useCallback(async (dt: DataTransfer, at: number, trackId: string | null, newTrack: boolean) => {
+    const files = await filesFromDrop(dt);
+    if (!files.length) return;
+    const g: Pending = { at, trackId, newTrack, keys: files.map(fileKey), got: {}, names: Object.fromEntries(files.map((f) => [fileKey(f), f.name])) };
+    pending.current.push(g);
+    const n = uploader.send(files, (f, m) => { g.got[fileKey(f)] = m?.id ?? null; setPendingTick((x) => x + 1); });
+    setToast(`Uploading ${n} file${n === 1 ? "" : "s"}: ${n === 1 ? "it goes" : "they go"} into the sequence here once ready`);
+  }, [uploader]);
+  useEffect(() => {
+    // place groups in drop order once every file has uploaded and been analysed
+    while (pending.current.length) {
+      const g = pending.current[0];
+      if (!g.keys.every((k) => k in g.got)) return;
+      const ids = g.keys.map((k) => g.got[k]).filter((x): x is string => !!x);
+      if (ids.some((id) => !media[id] || ["uploaded", "analysing"].includes(media[id].status))) return;
+      pending.current.shift();
+      const cur = docRef.current;
+      if (!cur) continue;
+      const ok = ids.map((id) => media[id]).filter((m) => m.status === "ready" && ["video", "image", "audio", "render"].includes(m.kind));
+      const bad = g.keys.filter((k) => !g.got[k] || !ok.some((m) => m.id === g.got[k])).map((k) => g.names[k]);
+      const firstVideo = ok.find((m) => m.kind === "video");
+      const auto = firstVideo ? autoSequence(cur, firstVideo) : { doc: cur, changed: false };
+      const next = dropMediaGroup(auto.doc, ok, g.at, { trackId: g.trackId ?? undefined, newTrack: g.newTrack, audio: audioMode });
+      if (ok.length) change(next);
+      const parts = [];
+      if (ok.length) parts.push(`${ok.length} file${ok.length === 1 ? "" : "s"} added to the sequence`);
+      if (auto.changed && firstVideo) parts.push(`sequence set from ${firstVideo.filename}: ${firstVideo.width}×${firstVideo.height} · ${firstVideo.fps} fps`);
+      const created = next.tracks.length - cur.tracks.length;
+      if (ok.length && created > 0) parts.push(`${created} track${created > 1 ? "s" : ""} created`);
+      if (bad.length) parts.push(`not added (failed or not video/audio/image): ${bad.slice(0, 3).join(", ")}${bad.length > 3 ? ` +${bad.length - 3}` : ""}`);
+      setToast(parts.join(" · "));
+    }
+  }, [media, pendingTick, audioMode, change]);
 
   const speechKey = doc ? dialogueMedia(doc).join(",") : "";
   useEffect(() => {
@@ -379,9 +424,9 @@ export function Editor({ projectId }: { projectId: string }) {
         if (n) { setPanel("media"); setToast(`Uploading ${n} file${n === 1 ? "" : "s"} into this project. They appear in Media; drag them onto the timeline when ready.`); }
       }}>
       {fileOver && (
-        <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center bg-ink-950/70">
-          <div className="rounded-2xl border-2 border-dashed border-brand-400 bg-ink-900 px-8 py-6 text-center text-sm text-brand-300">
-            Drop files or folders to upload them into this project<br /><span className="text-xs text-ink-300">As many as you like: three upload at a time</span>
+        <div className="pointer-events-none absolute inset-x-0 top-12 z-[60] flex justify-center">
+          <div className="rounded-xl border-2 border-dashed border-brand-400 bg-ink-900/95 px-5 py-2 text-center text-xs text-brand-200 shadow-lg">
+            Drop on the timeline to put the files in the sequence (below the tracks for new tracks) · anywhere else to upload them to Media
           </div>
         </div>
       )}
@@ -552,19 +597,25 @@ export function Editor({ projectId }: { projectId: string }) {
               onRippleDelete={() => { if (doc && sel.length) { change(deleteClips(doc, sel, true)); selectOne(null); } }}
               onAdjustment={() => doc && change(addAdjustment(doc, liveNow()))} onTitle={() => doc && change(addText(doc, liveNow()))}
               onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys}
-              zoom={zoom} setZoom={setZoom} onFit={fitZoom} rowScale={rowScale} setRowScale={saveScale} />
+              zoom={zoom} setZoom={setZoom} onFit={fitZoom} rowScale={rowScale} setRowScale={saveScale}
+              canSync={!!doc && syncGroups(doc, sel).length >= 2} onSync={() => setShowSync(true)} />
             <div ref={tlRef} className="min-h-0 flex-1">
             <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} playing={playing} selected={selected} selectedTrack={selectedTrack} selection={sel} onSelectMany={selectMany} fpsNum={fpsNum} snapOn={snapOn} rowScale={rowScale}
               tool={tool} onRazor={(id, t) => { if (doc) { change(splitClip(doc, id, t)); setSelected(id); } }}
               onChange={change} onSelect={(id) => { selectOne(id); if (id) setSelectedTrack(null); }}
               onSelectTrack={(id) => { setSelectedTrack(id); selectOne(null); }}
-              onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid) => placeMedia(id, at, tid)} />
+              onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid, nt) => placeMedia(id, at, tid, nt)}
+              onDropFiles={(dt, at, tid, nt) => { setFileOver(false); dropFiles(dt, at, tid, nt); }} />
             </div>
           </div>
           <div className="col-span-full border-t border-ink-700 p-3 text-xs text-ink-300 lg:hidden">The full editor needs a wider screen. On tablet/mobile you can preview, play and export; use a desktop for detailed editing.</div>
         </div>
       )}
       {doc && <PageBar page={page} onPage={goPage} />}
+      {showSync && doc && (
+        <SyncDialog doc={doc} media={media} groups={syncGroups(doc, sel)} primary={selected} onClose={() => setShowSync(false)}
+          onApply={(d, msg) => { change(d); setShowSync(false); setToast(msg); }} />
+      )}
       {showExport && doc && timelineId && (
         <ExportPanel doc={doc} timelineId={timelineId} projectId={projectId} dirty={dirty} onClose={() => setShowExport(false)} onSaveFirst={() => save()} />
       )}
@@ -745,6 +796,7 @@ function TimelineTools(p: {
   onSnap: () => void; onCut: () => void; onCutAll: () => void; onLink: () => void; onRippleDelete: () => void; onAdjustment: () => void;
   onTitle: () => void; onZoom: (f: number) => void; showKeys: boolean; setShowKeys: (v: boolean) => void;
   zoom: number; setZoom: (z: number) => void; onFit: () => void; rowScale: number; setRowScale: (v: number) => void;
+  canSync: boolean; onSync: () => void;
 }) {
   const B = ({ on, title, onClick, disabled, children }: { on?: boolean; title: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) => (
     <button title={title} aria-label={title} aria-pressed={on} disabled={disabled} onClick={onClick}
@@ -762,6 +814,9 @@ function TimelineTools(p: {
       <Sep />
       <B title={p.selectedLinked ? "Unlink video and audio (⌘L)" : "Link video and its audio (⌘L)"} disabled={!p.hasSelection} onClick={p.onLink}>
         {p.selectedLinked ? <><Unlink className="h-3.5 w-3.5" /> Unlink</> : <><Link2 className="h-3.5 w-3.5" /> Link</>}
+      </B>
+      <B title="Synchronize: line up the selected clips by their sound, timecode, start or end (select 2 or more)" disabled={!p.canSync} onClick={p.onSync}>
+        <AudioWaveform className="h-3.5 w-3.5" /> Synchronize
       </B>
       <Sep />
       <B title="Adjustment layer at playhead: colour, LUT and effects for everything below it" onClick={p.onAdjustment}><Layers className="h-3.5 w-3.5" /> Adjustment</B>

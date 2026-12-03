@@ -3,6 +3,7 @@ import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { timecode } from "@/lib/format";
 import { playclock, UI_EVERY_MS, useLivePlayhead } from "@/lib/playclock";
+import { pickSource, setProxies, stableUrl, useProxies } from "@/lib/proxies";
 import { titleFrame } from "@/lib/titles";
 import { Caption, CaptionStyle, DEFAULT_CAPTION_STYLE, activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, srcAt, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
 
@@ -140,9 +141,20 @@ function fadeGain(c: Clip, t: number) {
   return g;
 }
 
+/** The file this clip plays in the monitor (proxy or original, see Toggle Proxies), with a link that stays the
+ *  same between media list refreshes. An original that fails to play here falls back to its proxy. */
+function useMediaSrc(m: any) {
+  const proxiesOn = useProxies();
+  const [failed, setFailed] = useState(false);
+  const s = pickSource(m, proxiesOn, failed);
+  const src = m && s.src ? stableUrl(`${m.id}:${m.updated_at}:${s.proxy ? "proxy" : "original"}`, s.src) : null;
+  return { src, proxy: s.proxy, onError: () => { if (!s.proxy && m?.proxy_url) setFailed(true); } };
+}
+
 function VisualLayer({ clip, m, doc, base, playhead, playing, bypass }: { clip: Clip; m: any; doc: Doc; base: boolean; playhead: number; playing: boolean; bypass?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const src = m?.kind === "image" ? null : m?.proxy_url;
+  const ms = useMediaSrc(m);
+  const src = m?.kind === "image" ? null : ms.src;
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
   const rel = playhead - clip.start;
@@ -162,24 +174,25 @@ function VisualLayer({ clip, m, doc, base, playhead, playing, bypass }: { clip: 
     ...maskStyle(clip),
   };
   const gammaDef = <><GradeDefs clip={clip} /><KeyDefs clip={clip} /></>;
-  if (src) return <>{gammaDef}<div className="absolute inset-0" style={outer}><video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></div></>;
+  if (src) return <>{gammaDef}<div className="absolute inset-0" style={outer}><video ref={ref} src={src} onError={ms.onError} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></div></>;
   if (m?.kind === "image" && m.thumbnail_url) {
     // eslint-disable-next-line @next/next/no-img-element
     return <>{gammaDef}<div className="absolute inset-0" style={outer}><img src={m.thumbnail_url} alt="" className="absolute inset-0 h-full w-full" style={style} /></div></>;
   }
-  return base ? <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">{m && !m.proxy_url ? "Preparing preview proxy…" : "Media missing"}</div> : null;
+  return base ? <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">{m && !src ? "Preparing preview proxy…" : "Media missing"}</div> : null;
 }
 
 function AudioVoice({ clip, track, m, playhead, playing }: { clip: Clip; track: Track; m: any; playhead: number; playing: boolean }) {
   const ref = useRef<HTMLAudioElement>(null);
-  const src = m?.kind === "audio" ? m.audio_url : m?.proxy_url;  // video proxies carry the embedded audio
+  const ms = useMediaSrc(m);  // a video's sound comes from the same file as its picture, so they stay in step
+  const src = m?.kind === "audio" ? stableUrl(`${m.id}:${m.updated_at}:audio`, m.audio_url) : ms.src;
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
   const vol = p.reverse || p.freeze ? 0 : Math.min(1, Math.max(0, track.volume * kfAt(clip, "volume", playhead - clip.start, p.volume) * Math.pow(10, (p.gain_db || 0) / 20) * fadeGain(clip, playhead)));
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol]);
   if (!src) return null;
   // an <audio> element plays the proxy's AAC track without decoding its picture a second time
-  return <audio ref={ref} src={src} className="hidden" preload="auto" />;
+  return <audio ref={ref} src={src} onError={m?.kind === "audio" ? undefined : ms.onError} className="hidden" preload="auto" />;
 }
 
 /** A timecode (or seconds, 2 decimals) that follows playback every frame without redrawing what's around it. */
@@ -191,6 +204,7 @@ export function LiveTimecode({ playhead, playing, fps = 25, seconds = false }: {
 export function Preview({ doc, media, playhead: editorPlayhead, playing, onTime, bypassGrade = false, onTogglePlay, fps = 25 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const playhead = useLivePlayhead(editorPlayhead, playing);
+  const proxiesOn = useProxies();
   const editorRef = useRef(editorPlayhead);
   editorRef.current = editorPlayhead;
   const [native, setNative] = useState(false);
@@ -280,6 +294,16 @@ export function Preview({ doc, media, playhead: editorPlayhead, playing, onTime,
   return (
     <div ref={box} className={`group flex items-center justify-center overflow-hidden ${full ? "bg-black" : "bg-ink-950"} ${pseudo ? "fixed inset-0 z-[400] h-screen w-screen" : "relative h-full w-full"} ${full && !chrome ? "cursor-none" : ""}`}
       onDoubleClick={toggleFull} onMouseMove={full ? wake : undefined}>
+      <button onClick={() => setProxies(!proxiesOn)} onDoubleClick={(e) => e.stopPropagation()} aria-pressed={proxiesOn}
+        title={proxiesOn ? "Proxies on: smooth 720p previews. Click to play the original files at full quality." : "Proxies off: playing the original files where this computer can. Click for smooth 720p proxies."}
+        className={`absolute bottom-2 z-20 rounded-md px-2 py-1 text-[11px] font-semibold ${full ? "hidden" : "right-11"} ${proxiesOn ? "bg-brand-600/90 text-white" : "bg-black/60 text-ink-200 ring-1 ring-ink-500"} hover:opacity-100`}>
+        Proxy {proxiesOn ? "on" : "off"}
+      </button>
+      {!proxiesOn && !full && layers.some((c) => c.media_id && pickSource(media[c.media_id], false).why === "cant_play") && (
+        <div className="pointer-events-none absolute left-2 top-2 z-20 rounded bg-black/70 px-2 py-1 text-[10px] text-ink-200">
+          This clip&apos;s original (10-bit, 4:2:2 or log) can&apos;t play here: showing its proxy
+        </div>
+      )}
       {!full && (
         <button onClick={toggleFull} onDoubleClick={(e) => e.stopPropagation()} title="Full screen (⌘F, or double-click the picture)" aria-label="Full screen viewer"
           className="absolute bottom-2 right-2 z-20 rounded-md bg-black/60 p-1.5 text-ink-200 opacity-60 hover:bg-black/80 hover:text-white hover:opacity-100 group-hover:opacity-100">

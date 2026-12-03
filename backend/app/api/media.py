@@ -42,6 +42,13 @@ def media_out(m: MediaFile) -> dict:
     # audio files play natively in browsers: preview from the untouched original (short-lived signed URL)
     d["audio_url"] = st.signed_url(m.storage_key, 3600) if m.kind == "audio" and m.storage_key else None
     d["has_waveform"] = bool((m.audio or {}).get("waveform_key"))
+    # proxies off: the monitor plays the original when this computer's browser engine shows it correctly
+    # (8-bit 4:2:0 H.264/HEVC, not log footage, which only the proxy shows converted to Rec.709)
+    d["original_url"] = st.signed_url(m.storage_key, 3600) if m.kind in ("video", "render") and m.storage_key else None
+    d["original_playable"] = bool(d["original_url"] and (m.video_codec or "").lower() in ("h264", "hevc")
+                                  and (m.bit_depth or 8) <= 8 and (m.chroma or "420") == "420"
+                                  and m.color_profile not in color.LOG_PROFILES)
+    d["timecode"] = (m.probe or {}).get("timecode")
     d["detected"] = {  # what the editor shows on import
         "type": m.kind, "resolution": f"{m.width}x{m.height}" if m.width else None, "frame_rate": m.fps,
         "duration_s": m.duration_s, "video_codec": m.video_codec, "audio_codec": (m.audio or {}).get("codec"),

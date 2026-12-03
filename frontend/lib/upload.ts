@@ -103,6 +103,8 @@ export function useUploader(projectId: string | null, onChanged: () => void, con
   const running = useRef(0);
   const changed = useRef(onChanged);
   changed.current = onChanged;
+  /** per-file "uploaded" callbacks (media, or null when it failed): used to place files dropped on the timeline */
+  const after = useRef(new Map<string, (media: any | null) => void>());
 
   const pump = useCallback(() => {
     while (running.current < concurrency && queue.current.length) {
@@ -110,8 +112,9 @@ export function useUploader(projectId: string | null, onChanged: () => void, con
       const key = fileKey(f);
       running.current++;
       uploadFile(f, projectId, (p) => setItems((u) => ({ ...u, [key]: { ...p, key } })))
-        .then(() => setFailed((x) => x.filter((y) => fileKey(y) !== key)))
+        .then((media) => { setFailed((x) => x.filter((y) => fileKey(y) !== key)); const cb = after.current.get(key); after.current.delete(key); cb?.(media); })
         .catch((e) => {
+          const cb = after.current.get(key); after.current.delete(key); cb?.(null);
           setFailed((x) => (x.some((y) => fileKey(y) === key) ? x : [...x, f]));
           setItems((u) => ({ ...u, [key]: { key, file: f.name, sent: u[key]?.sent || 0, total: f.size, status: "error", error: e?.message || "Upload failed" } }));
         })
@@ -119,9 +122,10 @@ export function useUploader(projectId: string | null, onChanged: () => void, con
     }
   }, [projectId, concurrency]);
 
-  const send = useCallback((files: File[]) => {
+  const send = useCallback((files: File[], onEach?: (f: File, media: any | null) => void) => {
     const fresh = files.filter((f) => !JUNK.test(f.name));
     if (!fresh.length) return 0;
+    if (onEach) for (const f of fresh) after.current.set(fileKey(f), (m) => onEach(f, m));
     setItems((u) => {
       const next = { ...u };
       for (const f of fresh) next[fileKey(f)] = { key: fileKey(f), file: f.name, sent: 0, total: f.size, status: "queued" };

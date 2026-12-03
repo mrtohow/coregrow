@@ -57,7 +57,9 @@ type Props = {
   selection: string[]; onSelectMany: (ids: string[]) => void;
   fpsNum: number; snapOn: boolean; tool?: "select" | "razor"; onRazor?: (clipId: string, t: number) => void;
   onChange: (d: Doc, commit?: boolean) => void; onSelect: (id: string | null) => void; onSelectTrack: (id: string | null) => void;
-  onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null) => void;
+  onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null, newTrack?: boolean) => void;
+  /** files dragged in from Finder/Explorer: uploaded, then placed at `at` (on new tracks when `newTrack`) */
+  onDropFiles?: (dt: DataTransfer, at: number, trackId: string | null, newTrack: boolean) => void;
   /** track height multiplier (the Track height slider) */
   rowScale?: number;
 };
@@ -66,7 +68,7 @@ type Props = {
 const HKEY = "cg-track-heights";
 const loadHeights = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}"); } catch { return {}; } };
 
-export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, rowScale = 1 }: Props) {
+export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, onDropFiles, rowScale = 1 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
@@ -126,7 +128,7 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
     }
     return true;
   }
-  const [dropAt, setDropAt] = useState<{ t: number; track: string | null } | null>(null);
+  const [dropAt, setDropAt] = useState<{ t: number; track: string | null; newTrack?: boolean } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [markerEdit, setMarkerEdit] = useState<number | null>(null);
   const linkedSel = selected ? linkedIds(doc, selected) : [];
@@ -209,20 +211,24 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
   }
 
   // ---- drag & drop from the media panel
-  const accepts = (e: DragEvent) => Array.from(e.dataTransfer.types).includes(MEDIA_MIME);
-  function laneDragOver(e: DragEvent, trackId: string | null) {
+  const isFiles = (e: DragEvent) => !!onDropFiles && Array.from(e.dataTransfer.types).includes("Files");
+  const accepts = (e: DragEvent) => Array.from(e.dataTransfer.types).includes(MEDIA_MIME) || isFiles(e);
+  function laneDragOver(e: DragEvent, trackId: string | null, newTrack = false) {
     if (!accepts(e)) return;
     e.preventDefault();
+    e.stopPropagation();  // the editor's "upload to Media" banner is for drops outside the timeline
     e.dataTransfer.dropEffect = "copy";
-    setDropAt({ t: snapT(timeAt(e.clientX)), track: trackId });
+    setDropAt({ t: snapT(timeAt(e.clientX)), track: trackId, newTrack });
   }
-  function laneDrop(e: DragEvent, trackId: string | null) {
+  function laneDrop(e: DragEvent, trackId: string | null, newTrack = false) {
     if (!accepts(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    const id = e.dataTransfer.getData(MEDIA_MIME);
     setDropAt(null);
-    if (id) onDropMedia(id, snapT(timeAt(e.clientX)), trackId);
+    const at = snapT(timeAt(e.clientX));
+    if (isFiles(e)) { onDropFiles!(e.dataTransfer, at, trackId, newTrack); return; }
+    const id = e.dataTransfer.getData(MEDIA_MIME);
+    if (id) onDropMedia(id, at, trackId, newTrack);
   }
 
   const setTrack = (t: Track, patch: Partial<Track>) => onChange(updateGroup(doc, t.id, patch), true);
@@ -350,12 +356,12 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
           );
         })}
         {/* drop zone: dropping here always creates new tracks */}
-        <div className={clsx("flex h-12 border-b border-dashed border-ink-700", dropAt && dropAt.track === null && "bg-brand-500/10")}
-          onDragOver={(e) => { e.stopPropagation(); laneDragOver(e, null); }} onDrop={(e) => laneDrop(e, null)}>
+        <div className={clsx("flex h-12 border-b border-dashed border-ink-700", dropAt?.newTrack && "bg-brand-500/10")}
+          onDragOver={(e) => laneDragOver(e, null, true)} onDrop={(e) => laneDrop(e, null, true)}>
           <div className="sticky left-0 z-10 flex shrink-0 items-center border-r border-ink-700 bg-ink-900 px-2 text-[10px] text-ink-400" style={{ width: HEAD }}>
-            {doc.tracks.length ? "Drop media to add tracks" : "Drag media here"}
+            {doc.tracks.length ? "Drop here for new tracks" : "Drag media here"}
           </div>
-          <div className="flex flex-1 items-center px-3 text-[11px] text-ink-500">{!doc.tracks.length && "Drag clips from the media panel — video, audio and title tracks are created automatically."}</div>
+          <div className="flex flex-1 items-center px-3 text-[11px] text-ink-500">{!doc.tracks.length ? "Drag clips from the media panel or video files from Finder — video, audio and title tracks are created automatically." : "Files and clips dropped here always open new tracks"}</div>
         </div>
         {/* captions lane */}
         {doc.captions.length > 0 && (

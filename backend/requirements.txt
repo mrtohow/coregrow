@@ -18,3 +18,4 @@ Pillow==11.2.1
 structlog==25.3.0
 email-validator==2.2.0
 psutil==6.1.1
+numpy==2.0.2

@@ -65,7 +65,9 @@ class LocalStorage(Storage):
 
     def signed_url(self, key, expires_s=900, filename=None):
         s = get_settings()
-        exp = int(time.time()) + expires_s
+        # the same link for a whole period (valid for expires_s..2×expires_s): a list refresh must not hand the
+        # monitor a "new" video every few seconds, which makes the player reload it
+        exp = (int(time.time()) // expires_s + 2) * expires_s
         sig = sign_download(key, exp)
         return f"{s.public_api_url}{s.api_prefix}/files/download?key={key}&exp={exp}&sig={sig}"
 

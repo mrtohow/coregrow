@@ -45,6 +45,46 @@ def _src(m: MediaFile) -> str:
     return ensure_local(m.storage_key, f"src/{m.id}")
 
 
+# --------------------------------------------------------------------------- synchronize (Premiere's Synchronize)
+class SyncIn(BaseModel):
+    reference: str
+    others: List[str] = Field(..., min_length=1, max_length=50)
+    method: str = Field("audio", pattern="^(audio|timecode)$")
+
+
+@router.post("/media/sync")
+def sync_offsets(body: SyncIn, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """For each other file: seconds to add to its source time to reach the same moment in the reference."""
+    from app.services import sync
+    ref = get_owned(db, MediaFile, body.reference, user.id)
+    others = [get_owned(db, MediaFile, i, user.id) for i in dict.fromkeys(body.others) if i != body.reference]
+    out: Dict[str, Any] = {}
+    if body.method == "timecode":
+        for o in others:
+            try:
+                out[o.id] = {"offset": sync.timecode_offset((ref.probe or {}).get("timecode"), ref.fps,
+                                                            (o.probe or {}).get("timecode"), o.fps), "confidence": 1.0}
+            except sync.SyncError as e:
+                bad = ref if not (ref.probe or {}).get("timecode") else o
+                out[o.id] = {"error": f"{bad.filename} {e}"}
+        return {"offsets": out}
+    if not _has_audio(ref):
+        raise HTTPException(400, f"{ref.filename} has no sound to synchronize by")
+    try:
+        ref_audio = sync.load_audio(_src(ref))
+    except sync.SyncError as e:
+        raise HTTPException(400, f"{ref.filename} {e}")
+    for o in others:
+        try:
+            if not _has_audio(o):
+                raise sync.SyncError("has no sound to synchronize by")
+            off, conf = sync.audio_offset(ref_audio, sync.load_audio(_src(o)))
+            out[o.id] = {"offset": round(off, 5), "confidence": round(conf, 3)}
+        except sync.SyncError as e:
+            out[o.id] = {"error": f"{o.filename} {e}"}
+    return {"offsets": out}
+
+
 # --------------------------------------------------------------------------- transcripts
 class TranscribeIn(BaseModel):
     language: Optional[str] = Field(None, max_length=10)

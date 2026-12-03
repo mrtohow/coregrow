@@ -301,6 +301,117 @@ export function dropMedia(d: Doc, m: MediaLike, at: number, opts: { trackId?: st
   return doc;
 }
 
+/**
+ * Several files dropped at once (e.g. from Finder onto the timeline): one after another from `at`, pictures
+ * on one picture track with their sound on one audio track, sound files on one audio track. With `newTrack`
+ * (dropped below the tracks) they always get fresh tracks; otherwise the track under the pointer when it has
+ * room, else the first with room, else a new one.
+ */
+export function dropMediaGroup(d: Doc, ms: MediaLike[], at: number, opts: { trackId?: string; audio?: AudioMode; newTrack?: boolean } = {}): Doc {
+  if (!ms.length) return d;
+  if (ms.length === 1 && !opts.newTrack) return dropMedia(d, ms[0], at, opts);
+  let doc = clone(d);
+  const start = Math.max(0, at);
+  const target = doc.tracks.find((t) => t.id === opts.trackId);
+  const mode = opts.audio || "linked";
+  const pick = (kind: TrackKind, length: number, preferOk: boolean): string => {
+    let id: string;
+    if (opts.newTrack) [doc, id] = addTrackGetId(doc, kind);
+    else [doc, id] = trackWithRoom(doc, kind, start, length, preferOk ? target?.id : undefined);
+    return id;
+  };
+  const pics = ms.filter((m) => ["video", "image", "render"].includes(m.kind));
+  const sounds = ms.filter((m) => m.kind === "audio");
+  if (pics.length) {
+    const total = pics.reduce((n, m) => n + mediaLength(m), 0);
+    const vt = pick("video", total, !!target && VISUAL.includes(target.kind));
+    const at2 = mode !== "video_only" && pics.some(hasAudio) ? pick("audio", total, target?.kind === "audio") : null;
+    let t = start;
+    for (const m of pics) {
+      const len = mediaLength(m);
+      const link = at2 && hasAudio(m) && mode === "linked" ? uid() : null;
+      doc = mapTrack(doc, vt, (tr) => ({ ...tr, clips: [...tr.clips, { ...mkClip(m.id, t, len), link }] }));
+      if (at2 && hasAudio(m)) doc = mapTrack(doc, at2, (tr) => ({ ...tr, clips: [...tr.clips, { ...mkClip(m.id, t, len), link }] }));
+      t += len;
+    }
+  }
+  if (sounds.length) {
+    const total = sounds.reduce((n, m) => n + mediaLength(m), 0);
+    const tid = pick("audio", total, target?.kind === "audio");
+    let t = start;
+    for (const m of sounds) {
+      const len = mediaLength(m);
+      doc = mapTrack(doc, tid, (tr) => ({ ...tr, clips: [...tr.clips, mkClip(m.id, t, len)] }));
+      t += len;
+    }
+  }
+  return doc;
+}
+
+// ---------------------------------------------------------------- synchronize (like Premiere Pro)
+export type SyncMethod = "audio" | "timecode" | "start" | "end";
+
+/**
+ * Move clips so they line up with a reference clip. Audio/timecode: `offset` is "reference source time −
+ * this clip's source time" for the same moment (from the server). Start/end: line up the clip starts or ends.
+ * Linked picture and sound move together. A clip that no longer fits on its track moves to a free track of
+ * the same kind (a new one if needed). Nothing may start before 0: everything involved moves later instead.
+ */
+export function synchronize(d: Doc, refId: string, targets: { id: string; offset?: number | null }[], method: SyncMethod): Doc {
+  const ref = findClip(d, refId);
+  if (!ref) return d;
+  const refGroup = new Set(linkedIds(d, refId));
+  const r = ref.clip;
+  const moves = new Map<string, number>();
+  for (const tgt of targets) {
+    const f = findClip(d, tgt.id);
+    if (!f || refGroup.has(tgt.id)) continue;
+    const o = f.clip;
+    let ns: number;
+    if (method === "start") ns = r.start;
+    else if (method === "end") ns = end(r) - dur(o);
+    else if (tgt.offset == null || !Number.isFinite(tgt.offset)) continue;
+    else ns = r.start + (o.in_point + tgt.offset - r.in_point) / (speedOf(r) || 1);
+    for (const id of linkedIds(d, tgt.id)) if (!refGroup.has(id)) moves.set(id, ns - o.start);
+  }
+  for (const id of [...moves.keys()]) if (findClip(d, id)!.track.locked) moves.delete(id);
+  if (!moves.size) return d;
+  let first = Infinity;
+  for (const [id, dl] of moves) first = Math.min(first, findClip(d, id)!.clip.start + dl);
+  if (first < 0) {
+    for (const id of moves.keys()) moves.set(id, moves.get(id)! - first);
+    for (const id of refGroup) if (!findClip(d, id)!.track.locked) moves.set(id, -first);
+  }
+  let doc = clone(d);
+  const out: { kind: TrackKind; home: string; clip: Clip }[] = [];
+  doc = { ...doc, tracks: doc.tracks.map((t) => ({
+    ...t,
+    clips: t.clips.filter((c) => { if (!moves.has(c.id)) return true; out.push({ kind: t.kind, home: t.id, clip: { ...c, start: c.start + moves.get(c.id)! } }); return false; }),
+    // a transition stays only if both of its clips stay together
+    transitions: t.transitions.filter((x) => moves.get(x.from_clip) === moves.get(x.to_clip)),
+  })) };
+  for (const m of out) {
+    const home = doc.tracks.find((t) => t.id === m.home)!;
+    let tid = m.home;
+    if (!fits(home, m.clip.start, dur(m.clip))) [doc, tid] = trackWithRoom(doc, m.kind, m.clip.start, dur(m.clip));
+    doc = mapTrack(doc, tid, (tr) => ({ ...tr, clips: [...tr.clips, m.clip].sort((a, b) => a.start - b.start) }));
+  }
+  return doc;
+}
+
+/** One clip per linked group among `ids` (the picture when there is one), for Synchronize. */
+export function syncGroups(d: Doc, ids: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id) || !findClip(d, id)) continue;
+    const g = linkedIds(d, id);
+    g.forEach((x) => seen.add(x));
+    out.push(g.find((x) => findClip(d, x)!.track.kind !== "audio") || id);
+  }
+  return out;
+}
+
 function mkClip(mediaId: string, start: number, length: number): Clip {
   // new footage covers the whole sequence frame (no black bars); switch a clip to Fit in the Inspector to see all of it
   const props = defaultProps();
