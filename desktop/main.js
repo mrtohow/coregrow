@@ -21,6 +21,13 @@ let quitting = false;
 
 const primary = app.requestSingleInstanceLock();  // a second launch just focuses the running window
 if (!primary) app.quit();
+// Back / Forward through the pages visited in the app window
+function goHistory(step) {
+  const h = win && !win.isDestroyed() ? win.webContents.navigationHistory : null;
+  if (!h) return;
+  if (step < 0 && h.canGoBack()) h.goBack();
+  else if (step > 0 && h.canGoForward()) h.goForward();
+}
 app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
 function portFree(port) {
@@ -82,6 +89,10 @@ function menu() {
   const template = [
     ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
     { role: "fileMenu" }, { role: "editMenu" },
+    { label: "Go", submenu: [
+      { label: "Back", accelerator: "CmdOrCtrl+[", click: () => goHistory(-1) },
+      { label: "Forward", accelerator: "CmdOrCtrl+]", click: () => goHistory(1) },
+    ] },
     { label: "View", submenu: [{ role: "reload" }, { role: "forceReload" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }] },
     { role: "windowMenu" },
     { label: "Coregrow", submenu: [
@@ -162,6 +173,9 @@ async function boot() {
     if (isApi(url)) win.webContents.downloadURL(url); else if (/^https?:/.test(url)) shell.openExternal(url);
   });
   win.once("ready-to-show", () => { win.show(); if (splash) { splash.destroy(); splash = null; } });
+  // trackpad swipe (macOS) and the mouse's back / forward buttons (Windows)
+  win.on("swipe", (_e, dir) => { if (dir === "left") goHistory(-1); else if (dir === "right") goHistory(1); });
+  win.on("app-command", (_e, cmd) => { if (cmd === "browser-backward") goHistory(-1); else if (cmd === "browser-forward") goHistory(1); });
   win.on("closed", () => { win = null; });
   await win.loadURL(`${WEB}/`);
 }

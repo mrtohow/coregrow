@@ -1,7 +1,7 @@
 "use client";
 import clsx from "clsx";
 import {
-  BarChart3, Bell, BookImage, CalendarDays, CheckCircle2, Clapperboard, Cpu, LayoutDashboard, LogOut, Menu, Palette, PenSquare,
+  ArrowLeft, ArrowRight, BarChart3, Bell, BookImage, CalendarDays, CheckCircle2, Clapperboard, Cpu, LayoutDashboard, LogOut, Menu, Palette, PenSquare,
   Search, Send, Settings, Sparkles, X,
 } from "lucide-react";
 import Link from "next/link";
@@ -86,6 +86,50 @@ function Notifications() {
   );
 }
 
+// Back / Forward through the pages you visited, like a web browser.
+// Buttons in the top bar, ⌘[ / ⌘] (Ctrl on Windows), Alt+← / Alt+→ and the mouse's side buttons.
+function HistoryNav() {
+  const router = useRouter();
+  const path = usePathname();
+  const [can, setCan] = useState({ back: true, fwd: true });
+  useEffect(() => {
+    // the Navigation API (Chromium / Electron) knows whether there is somewhere to go
+    const nav = (window as any).navigation;
+    const update = () => { if (nav && "canGoBack" in nav) setCan({ back: !!nav.canGoBack, fwd: !!nav.canGoForward }); };
+    update();
+    nav?.addEventListener?.("currententrychange", update);
+    return () => nav?.removeEventListener?.("currententrychange", update);
+  }, [path]);
+  useEffect(() => {
+    const typing = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null;
+      return !!el && (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) || el.isContentEditable);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || typing(e.target)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      // Alt+arrows move the playhead in the video editor, so only use them elsewhere
+      const inEditor = /^\/video\/[^/]+/.test(window.location.pathname);
+      if ((mod && !e.shiftKey && !e.altKey && e.key === "[") || (e.altKey && !mod && e.key === "ArrowLeft" && !inEditor)) { e.preventDefault(); router.back(); }
+      else if ((mod && !e.shiftKey && !e.altKey && e.key === "]") || (e.altKey && !mod && e.key === "ArrowRight" && !inEditor)) { e.preventDefault(); router.forward(); }
+    };
+    const onMouse = (e: MouseEvent) => {
+      if (e.button === 3) { e.preventDefault(); router.back(); }
+      else if (e.button === 4) { e.preventDefault(); router.forward(); }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mouseup", onMouse);
+    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("mouseup", onMouse); };
+  }, [router]);
+  const btn = "rounded-lg p-2 text-ink-200 hover:bg-ink-700 hover:text-ink-50 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent";
+  return (
+    <div className="flex items-center">
+      <button aria-label="Back" title="Back (⌘[)" className={btn} disabled={!can.back} onClick={() => router.back()}><ArrowLeft className="h-4 w-4" /></button>
+      <button aria-label="Forward" title="Forward (⌘])" className={btn} disabled={!can.fwd} onClick={() => router.forward()}><ArrowRight className="h-4 w-4" /></button>
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
@@ -151,6 +195,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <header className="relative z-[250] flex h-14 shrink-0 items-center justify-between gap-3 border-b border-ink-700 bg-ink-900 px-4">
             <div className="flex items-center gap-2">
               <button aria-label="Open menu" className="rounded-lg p-2 hover:bg-ink-700 lg:hidden" onClick={() => setMobile(true)}><Menu className="h-5 w-5" /></button>
+              <HistoryNav />
               <span className="text-xs text-ink-300">{me.profile?.company || "Coregrow"} · <span className="capitalize">{me.user.role}</span></span>
             </div>
             <div className="flex items-center gap-1">
