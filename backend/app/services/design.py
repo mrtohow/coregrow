@@ -4,29 +4,40 @@ A design is JSON (stored on the content item) so the owner can change any text, 
 or image later and re-export; the PNG is only an output.
 """
 import io
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from PIL import Image, ImageColor, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 FORMATS = {
     "youtube_thumbnail": (1280, 720),
+    "youtube_banner": (2560, 1440),
     "instagram_square": (1080, 1080),
     "instagram_portrait": (1080, 1350),
     "story_vertical": (1080, 1920),
-    "linkedin_post": (1200, 627),
+    "tiktok_cover": (1080, 1920),
     "facebook_post": (1200, 630),
+    "facebook_cover": (1640, 624),
+    "linkedin_post": (1200, 627),
+    "linkedin_banner": (1584, 396),
+    "x_post": (1600, 900),
+    "pinterest_pin": (1000, 1500),
+    "presentation_16_9": (1920, 1080),
 }
 
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/inter/Inter-Bold.ttf", "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/Library/Fonts/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc",
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arialbd.ttf"),
 ]
 
 
-def _font(size: int, path: Optional[str] = None):
-    for p in ([path] if path else []) + FONT_CANDIDATES:
+def _font(size: int, path: Optional[str] = None, name: Optional[str] = None):
+    from app.services.render import FONT_FILES  # the same font list the video editor offers
+    named = FONT_FILES.get(name or "", []) if name else []
+    for p in ([path] if path else []) + named + FONT_CANDIDATES:
         if p and Path(p).exists():
             try:
                 return ImageFont.truetype(p, size)
@@ -36,11 +47,12 @@ def _font(size: int, path: Optional[str] = None):
 
 
 def _rgba(c: str):
-    c = c.strip()
+    c = (c or "#000000").strip()
     if c.startswith("#") and len(c) == 9:
         r, g, b = ImageColor.getrgb(c[:7])
         return (r, g, b, int(c[7:], 16))
-    return ImageColor.getrgb(c) + ((255,) if len(ImageColor.getrgb(c)) == 3 else ())
+    rgb = ImageColor.getrgb(c)
+    return rgb + ((255,) if len(rgb) == 3 else ())
 
 
 def _wrap(draw, text: str, font, max_w: int) -> List[str]:
@@ -58,60 +70,228 @@ def _wrap(draw, text: str, font, max_w: int) -> List[str]:
     return lines
 
 
-def render(design: Dict[str, Any], images: Dict[str, bytes]) -> bytes:
-    """design = {"width","height","layers":[...]} ; images maps layer image refs to bytes."""
+def _num(layer: Dict[str, Any], k: str, default: float) -> float:
+    try:
+        return float(layer.get(k, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------------------------------------------------------------- picture filters for image layers
+def _filter_image(img: Image.Image, f: Dict[str, Any]) -> Image.Image:
+    if not f:
+        return img
+    alpha = img.getchannel("A")
+    rgb = img.convert("RGB")
+    if f.get("grayscale"):
+        rgb = ImageOps.grayscale(rgb).convert("RGB")
+    if f.get("sepia"):
+        g = ImageOps.grayscale(rgb)
+        rgb = ImageOps.colorize(g, "#2b1d0e", "#f3e0c0").convert("RGB")
+    for key, enh in (("brightness", ImageEnhance.Brightness), ("contrast", ImageEnhance.Contrast),
+                     ("saturation", ImageEnhance.Color), ("sharpness", ImageEnhance.Sharpness)):
+        v = float(f.get(key, 0) or 0)  # -100..100, 0 = unchanged
+        if v:
+            rgb = enh(rgb).enhance(max(0.0, 1 + v / 100))
+    if f.get("invert"):
+        rgb = ImageOps.invert(rgb)
+    blur = float(f.get("blur", 0) or 0)
+    if blur > 0:
+        rgb = rgb.filter(ImageFilter.GaussianBlur(min(blur, 60)))
+    out = rgb.convert("RGBA")
+    out.putalpha(alpha)
+    return out
+
+
+def _round_mask(size, radius: int) -> Image.Image:
+    m = Image.new("L", size, 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, size[0] - 1, size[1] - 1], radius=radius, fill=255)
+    return m
+
+
+# ---------------------------------------------------------------- one layer on a transparent full-size sheet
+def _draw_layer(layer: Dict[str, Any], W: int, H: int, images: Dict[str, bytes]) -> Optional[Image.Image]:
+    t = layer.get("type")
+    sheet = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    x, y = int(_num(layer, "x", 0)), int(_num(layer, "y", 0))
+    if t == "image":
+        if layer.get("ref") not in images:
+            return None
+        img = Image.open(io.BytesIO(images[layer["ref"]]))
+        img = ImageOps.exif_transpose(img).convert("RGBA")
+        box_w, box_h = max(1, int(_num(layer, "w", W))), max(1, int(_num(layer, "h", H)))
+        cover = layer.get("fit", "cover") == "cover"
+        s = max(box_w / img.width, box_h / img.height) if cover else min(box_w / img.width, box_h / img.height)
+        img = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))), Image.LANCZOS)
+        if cover:
+            l, tp = (img.width - box_w) // 2, (img.height - box_h) // 2
+            img = img.crop((l, tp, l + box_w, tp + box_h))
+        if layer.get("flip"):
+            img = ImageOps.mirror(img)
+        img = _filter_image(img, layer.get("filters") or {})
+        r = int(_num(layer, "radius", 0))
+        if r > 0 or layer.get("shape") == "circle":
+            mask = Image.new("L", img.size, 0)
+            if layer.get("shape") == "circle":
+                ImageDraw.Draw(mask).ellipse([0, 0, img.width - 1, img.height - 1], fill=255)
+            else:
+                mask = _round_mask(img.size, r)
+            img.putalpha(ImageChops.multiply(img.getchannel("A"), mask))
+        ox = x + (box_w - img.width) // 2 if not cover else x
+        oy = y + (box_h - img.height) // 2 if not cover else y
+        sheet.alpha_composite(img, (ox, oy)) if 0 <= ox and 0 <= oy else sheet.paste(img, (ox, oy), img)
+    elif t in ("rect", "ellipse"):
+        d = ImageDraw.Draw(sheet)
+        box = [x, y, x + int(_num(layer, "w", 100)), y + int(_num(layer, "h", 100))]
+        fill = _rgba(layer["fill"]) if layer.get("fill") else None
+        sw = int(_num(layer, "stroke_width", 0))
+        outline = _rgba(layer.get("stroke_color", "#FFFFFF")) if sw > 0 else None
+        if t == "rect":
+            d.rounded_rectangle(box, radius=int(_num(layer, "radius", 0)), fill=fill, outline=outline, width=sw)
+        else:
+            d.ellipse(box, fill=fill, outline=outline, width=sw)
+    elif t == "line":
+        d = ImageDraw.Draw(sheet)
+        d.line([x, y, int(_num(layer, "x2", x + 200)), int(_num(layer, "y2", y))], fill=_rgba(layer.get("color", "#FFFFFF")),
+               width=max(1, int(_num(layer, "width", 6))))
+    elif t == "gradient":
+        c1 = _rgba(layer.get("color", "#000000"))
+        c2 = _rgba(layer["color2"]) if layer.get("color2") else (c1[0], c1[1], c1[2], 0)
+        start = min(0.99, max(0.0, _num(layer, "from", 0.4)))
+        direction = layer.get("direction", "down")
+        vertical = direction in ("down", "up")
+        n = H if vertical else W
+        strip = Image.new("RGBA", (1, n) if vertical else (n, 1))
+        px = strip.load()
+        for i in range(n):
+            p = i / max(n - 1, 1)
+            if direction in ("up", "left"):
+                p = 1 - p
+            f = min(1.0, max(0.0, (p - start) / max(1 - start, 1e-3)))
+            # f = 0 at the start → colour 2 (default: transparent), f = 1 → colour 1
+            col = tuple(int(c2[k] + (c1[k] - c2[k]) * f) for k in range(4))
+            px[(0, i) if vertical else (i, 0)] = col
+        sheet = strip.resize((W, H), Image.BILINEAR)
+    elif t == "text":
+        d = ImageDraw.Draw(sheet)
+        size = max(4, int(_num(layer, "size", 72)))
+        font = _font(size, layer.get("font_path"), layer.get("font"))
+        text = str(layer.get("text", ""))
+        if layer.get("case") == "upper":
+            text = text.upper()
+        max_w = int(_num(layer, "max_width", W - 2 * x)) or W
+        lines = _wrap(d, text, font, max(10, max_w))
+        lh = int(size * _num(layer, "line_height", 1.1))
+        align = layer.get("align", "left")
+        # old designs used "center" to mean the middle of the canvas
+        box_l, box_w = (0, W) if align == "center" and "max_width" not in layer else (x, max_w)
+        widths = [d.textlength(ln, font=font) for ln in lines]
+        xs = [int(box_l + (box_w - w) / 2) if align == "center" else int(box_l + box_w - w) if align == "right" else x for w in widths]
+        box = layer.get("box")
+        if box and box.get("on", True) and lines:
+            pad = int(box.get("padding", size * 0.3))
+            top, bottom = y - pad, y + lh * len(lines) - (lh - size) + pad
+            d.rounded_rectangle([min(xs) - pad, top, max(xi + w for xi, w in zip(xs, widths)) + pad, bottom],
+                                radius=int(box.get("radius", pad * 0.6)), fill=_rgba(box.get("color", "#000000B3")))
+        yy = y
+        for ln, xi in zip(lines, xs):
+            d.text((xi, yy), ln, font=font, fill=_rgba(layer.get("color", "#FFFFFF")),
+                   stroke_width=int(_num(layer, "stroke", 0)), stroke_fill=_rgba(layer.get("stroke_color", "#000000")))
+            yy += lh
+    else:
+        return None
+    return sheet
+
+
+def _finish_layer(sheet: Image.Image, layer: Dict[str, Any]) -> Image.Image:
+    """Rotation, glow/shadow and opacity: the same for every kind of layer."""
+    rot = _num(layer, "rotation", 0)
+    if rot:
+        bb = sheet.getbbox()
+        if bb:
+            c = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)
+            sheet = sheet.rotate(-rot, resample=Image.BICUBIC, center=c)
+    sh = layer.get("shadow")
+    glow = layer.get("glow")
+    extras = []
+    for fx, default in ((sh, "#000000B3"), (glow, "#1688FF")):
+        if fx and fx.get("on", True):
+            col = _rgba(fx.get("color", default))
+            a = sheet.getchannel("A").point(lambda p, k=col[3]: p * k // 255)
+            blur = float(fx.get("blur", 12))
+            if blur > 0:
+                a = a.filter(ImageFilter.GaussianBlur(min(blur, 80)))
+            if fx is glow:
+                a = a.point(lambda p: min(255, int(p * 1.8)))
+            s = Image.new("RGBA", sheet.size, col[:3] + (0,))
+            s.putalpha(a)
+            if fx is sh:
+                s = ImageChops.offset(s, int(fx.get("x", 6)), int(fx.get("y", 8)))
+            extras.append(s)
+    if extras:
+        base = Image.new("RGBA", sheet.size, (0, 0, 0, 0))
+        for e in extras:
+            base.alpha_composite(e)
+        base.alpha_composite(sheet)
+        sheet = base
+    op = _num(layer, "opacity", 1)
+    if op < 1:
+        sheet.putalpha(sheet.getchannel("A").point(lambda p: int(p * max(0.0, op))))
+    return sheet
+
+
+# ---------------------------------------------------------------- whole-design finishing effects
+def _apply_effects(canvas: Image.Image, fx: Dict[str, Any]) -> Image.Image:
+    W, H = canvas.size
+    if not fx:
+        return canvas
+    tint = fx.get("tint")
+    ts = float(fx.get("tint_strength", 0) or 0)
+    if tint and ts > 0:
+        over = Image.new("RGBA", (W, H), _rgba(tint)[:3] + (int(255 * min(ts, 100) / 100),))
+        canvas.alpha_composite(over)
+    for key, enh in (("brightness", ImageEnhance.Brightness), ("contrast", ImageEnhance.Contrast), ("saturation", ImageEnhance.Color)):
+        v = float(fx.get(key, 0) or 0)
+        if v:
+            canvas = enh(canvas.convert("RGB")).enhance(max(0.0, 1 + v / 100)).convert("RGBA")
+    vig = float(fx.get("vignette", 0) or 0)
+    if vig > 0:
+        small = Image.new("L", (256, 256), 0)
+        ImageDraw.Draw(small).ellipse([-8, -8, 264, 264], fill=255)
+        mask = small.filter(ImageFilter.GaussianBlur(48)).resize((W, H), Image.BILINEAR)
+        dark = ImageOps.invert(mask).point(lambda p: int(p * min(vig, 100) / 100))
+        shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        shade.putalpha(dark)
+        canvas.alpha_composite(shade)
+    grain = float(fx.get("grain", 0) or 0)
+    if grain > 0:
+        noise = Image.effect_noise((W, H), 64).convert("RGBA")
+        noise.putalpha(int(255 * min(grain, 100) / 100 * 0.35))
+        canvas = Image.blend(canvas, Image.alpha_composite(canvas, noise), 1.0)
+    bw = int(fx.get("border_width", 0) or 0)
+    if bw > 0:
+        ImageDraw.Draw(canvas).rectangle([bw // 2, bw // 2, W - 1 - bw // 2, H - 1 - bw // 2], outline=_rgba(fx.get("border_color", "#FFFFFF")), width=bw)
+    return canvas
+
+
+def render(design: Dict[str, Any], images: Dict[str, bytes], max_side: Optional[int] = None) -> bytes:
+    """design = {"width","height","background","layers":[...],"effects":{...}}; images maps layer image refs to bytes.
+    max_side renders a smaller copy (quick previews while editing)."""
     W, H = int(design["width"]), int(design["height"])
     canvas = Image.new("RGBA", (W, H), _rgba(design.get("background", "#0B0F17")))
     for layer in design.get("layers", []):
         if not layer.get("visible", True):
             continue
-        t = layer["type"]
-        if t == "image" and layer.get("ref") in images:
-            img = Image.open(io.BytesIO(images[layer["ref"]])).convert("RGBA")
-            box_w = int(layer.get("w", W)); box_h = int(layer.get("h", H))
-            if layer.get("fit", "cover") == "cover":
-                s = max(box_w / img.width, box_h / img.height)
-            else:
-                s = min(box_w / img.width, box_h / img.height)
-            img = img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))), Image.LANCZOS)
-            if layer.get("fit", "cover") == "cover":
-                l = (img.width - box_w) // 2; tp = (img.height - box_h) // 2
-                img = img.crop((l, tp, l + box_w, tp + box_h))
-            if layer.get("opacity", 1) < 1:
-                a = img.getchannel("A").point(lambda p: int(p * layer["opacity"]))
-                img.putalpha(a)
-            canvas.alpha_composite(img, (int(layer.get("x", 0)), int(layer.get("y", 0))))
-        elif t == "rect":
-            over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            d = ImageDraw.Draw(over)
-            x, y = int(layer.get("x", 0)), int(layer.get("y", 0))
-            d.rounded_rectangle([x, y, x + int(layer["w"]), y + int(layer["h"])], radius=int(layer.get("radius", 0)),
-                                fill=_rgba(layer.get("fill", "#000000AA")))
-            canvas.alpha_composite(over)
-        elif t == "gradient":
-            over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            c = _rgba(layer.get("color", "#000000"))
-            start = float(layer.get("from", 0.4))
-            for yy in range(H):
-                f = max(0.0, (yy / H - start) / max(1 - start, 1e-3))
-                ImageDraw.Draw(over).line([(0, yy), (W, yy)], fill=(c[0], c[1], c[2], int(min(f, 1) * c[3])))
-            canvas.alpha_composite(over)
-        elif t == "text":
-            d = ImageDraw.Draw(canvas)
-            font = _font(int(layer.get("size", 72)), layer.get("font_path"))
-            max_w = int(layer.get("max_width", W - 2 * int(layer.get("x", 60))))
-            lines = _wrap(d, layer.get("text", ""), font, max_w)
-            y = int(layer.get("y", 60))
-            lh = int(layer.get("size", 72) * float(layer.get("line_height", 1.1)))
-            for line in lines:
-                x = int(layer.get("x", 60))
-                if layer.get("align") == "center":
-                    x = int((W - d.textlength(line, font=font)) / 2)
-                d.text((x, y), line, font=font, fill=_rgba(layer.get("color", "#FFFFFF")),
-                       stroke_width=int(layer.get("stroke", 0)), stroke_fill=_rgba(layer.get("stroke_color", "#000000")))
-                y += lh
+        sheet = _draw_layer(layer, W, H, images)
+        if sheet is None:
+            continue
+        canvas.alpha_composite(_finish_layer(sheet, layer))
+    canvas = _apply_effects(canvas, design.get("effects") or {})
+    if max_side and max(W, H) > max_side:
+        s = max_side / max(W, H)
+        canvas = canvas.resize((max(1, int(W * s)), max(1, int(H * s))), Image.LANCZOS)
     out = io.BytesIO()
-    canvas.convert("RGB").save(out, "PNG", optimize=True)
+    canvas.convert("RGB").save(out, "PNG", optimize=not max_side)
     return out.getvalue()
 
 

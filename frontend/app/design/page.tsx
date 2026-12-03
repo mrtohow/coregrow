@@ -1,41 +1,11 @@
 "use client";
-import { ImagePlus, Palette, Send, Wand2 } from "lucide-react";
+import { Copy, Download, ImagePlus, LayoutTemplate, Palette, PenTool, Send, Wand2 } from "lucide-react";
+import { DesignEditor, Spec } from "@/components/design/DesignEditor";
 import { useState } from "react";
 import { TaskView, useAgentRun } from "@/components/TaskView";
 import { Button, Card, DeleteButton, Empty, ErrorBox, Input, Label, PageHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { uploadFile } from "@/lib/upload";
-
-function DesignEditor({ item, onDone }: { item: any; onDone: () => void }) {
-  const [layers, setLayers] = useState<any[]>(item.data.design.layers);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const set = (i: number, patch: any) => setLayers(layers.map((l, j) => (j === i ? { ...l, ...patch } : l)));
-  return (
-    <div className="space-y-3 border-t border-ink-700 p-4">
-      {layers.map((l, i) => (
-        <div key={l.id || i} className="grid grid-cols-[90px_1fr] items-center gap-2 text-xs">
-          <span className="text-ink-300">{l.id || l.type}</span>
-          {l.type === "text" ? (
-            <div className="flex gap-2">
-              <Input value={l.text} onChange={(e) => set(i, { text: e.target.value })} />
-              <input aria-label="Text colour" type="color" value={l.color?.slice(0, 7) || "#ffffff"} onChange={(e) => set(i, { color: e.target.value })} className="h-9 w-10 rounded bg-transparent" />
-              <Input aria-label="Size" type="number" value={l.size} onChange={(e) => set(i, { size: Number(e.target.value) })} className="w-20" />
-            </div>
-          ) : (
-            <label className="flex items-center gap-2"><input type="checkbox" checked={l.visible !== false} onChange={(e) => set(i, { visible: e.target.checked })} /> visible</label>
-          )}
-        </div>
-      ))}
-      <ErrorBox error={err} />
-      <Button size="sm" loading={busy} onClick={async () => {
-        setBusy(true); setErr(null);
-        try { await api(`/designs/${item.id}`, { method: "PUT", json: { design: { ...item.data.design, layers } } }); onDone(); } catch (e: any) { setErr(e.message); }
-        setBusy(false);
-      }}>Re-render design</Button>
-    </div>
-  );
-}
 
 export default function DesignStudio() {
   const formats = useApi<Record<string, { width: number; height: number }>>("/designs/formats");
@@ -49,7 +19,15 @@ export default function DesignStudio() {
   const [titles, setTitles] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<any | null>(null);
+  const [blankFmt, setBlankFmt] = useState("instagram_square");
+
+  function blank() {
+    const f = formats.data?.[blankFmt];
+    if (!f) return;
+    const design: Spec = { width: f.width, height: f.height, format: blankFmt, background: "#0B0F17", layers: [], effects: {}, refs: {} };
+    setEditing({ id: null, title: `New ${blankFmt.replace(/_/g, " ")}`, data: { design } });
+  }
 
   return (
     <>
@@ -79,10 +57,19 @@ export default function DesignStudio() {
               <ErrorBox error={err} />
               <Button loading={busy} disabled={!headline.trim()} onClick={async () => {
                 setBusy(true); setErr(null);
-                try { await api("/designs", { method: "POST", json: { format: fmt, headline, subline, background_media_id: bg?.id || null } }); items.reload(); setHeadline(""); setSubline(""); }
+                try { const d = await api("/designs", { method: "POST", json: { format: fmt, headline, subline, background_media_id: bg?.id || null } }); items.reload(); setHeadline(""); setSubline(""); setEditing(d); }
                 catch (e: any) { setErr(e.message); }
                 setBusy(false);
               }}><Palette className="h-4 w-4" /> Create design</Button>
+              <p className="text-[11px] text-ink-400">Creates it in your brand colours with your logo. Open it in the editor to add effects, shapes, pictures and more text.</p>
+            </div>
+          </Card>
+          <Card title="Start from a blank canvas">
+            <div className="space-y-3">
+              <Select value={blankFmt} onChange={(e) => setBlankFmt(e.target.value)} aria-label="Blank canvas size">
+                {formats.data && Object.entries(formats.data).map(([k, v]) => <option key={k} value={k}>{k.replace(/_/g, " ")} — {v.width}×{v.height}</option>)}
+              </Select>
+              <Button variant="secondary" onClick={blank} disabled={!formats.data}><LayoutTemplate className="h-4 w-4" /> Open blank canvas</Button>
             </div>
           </Card>
           <Card title="AI Graphic Designer">
@@ -111,18 +98,26 @@ export default function DesignStudio() {
                   <span className="flex shrink-0 items-center gap-1"><StatusBadge status={d.status} />
                     <DeleteButton title="Delete this design" onDelete={async () => { await api(`/content/${d.id}`, { method: "DELETE" }); items.reload(); }} /></span>
                 </div>
-                <div className="flex gap-2 px-3 pb-3">
-                  <Button size="sm" variant="secondary" onClick={() => setEditing(editing === d.id ? null : d.id)}>Edit layers</Button>
+                <div className="flex flex-wrap gap-2 px-3 pb-3">
+                  <Button size="sm" onClick={() => setEditing(d)} disabled={!d.data?.design}><PenTool className="h-3.5 w-3.5" /> Open editor</Button>
+                  <Button size="sm" variant="ghost" title="Save a copy" onClick={async () => {
+                    await api("/designs/from-spec", { method: "POST", json: { design: d.data.design, title: `${d.title} (copy)` } }).catch((e) => setErr(e.message)); items.reload();
+                  }} disabled={!d.data?.design}><Copy className="h-3.5 w-3.5" /></Button>
+                  {d.media_file_id && <Button size="sm" variant="ghost" title="Download full-size PNG" onClick={async () => {
+                    try { const l = await api(`/media/${d.media_file_id}/download`); window.location.href = l.url; } catch (e: any) { setErr(e.message); }
+                  }}><Download className="h-3.5 w-3.5" /></Button>}
                   {["draft", "changes_requested"].includes(d.status) && (
-                    <Button size="sm" onClick={async () => { await api(`/content/${d.id}/submit`, { method: "POST" }).catch((e) => setErr(e.message)); items.reload(); }}><Send className="h-3.5 w-3.5" /> Approval</Button>
+                    <Button size="sm" variant="secondary" onClick={async () => { await api(`/content/${d.id}/submit`, { method: "POST" }).catch((e) => setErr(e.message)); items.reload(); }}><Send className="h-3.5 w-3.5" /> Approval</Button>
                   )}
                 </div>
-                {editing === d.id && d.data?.design && <DesignEditor item={d} onDone={() => { setEditing(null); items.reload(); }} />}
               </div>
             ))}
           </div>
         </div>
       </div>
+      {editing && formats.data && (
+        <DesignEditor key={editing.id || "new"} item={editing} formats={formats.data} onClose={() => setEditing(null)} onSaved={() => items.reload()} />
+      )}
     </>
   );
 }

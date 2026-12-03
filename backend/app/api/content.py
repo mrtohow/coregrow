@@ -448,18 +448,38 @@ class DesignUpdate(BaseModel):
     design: Dict[str, Any]
 
 
+def _design_images(db: Session, user: User, spec: Dict[str, Any]) -> Dict[str, bytes]:
+    from pathlib import Path as _P
+
+    from app.services.storage import ensure_local
+
+    images = {}
+    for ref, mid in (spec.get("refs") or {}).items():
+        m = get_owned(db, MediaFile, mid, user.id)
+        if m.kind != "image":
+            raise HTTPException(400, f"'{m.filename}' is not a picture")
+        images[ref] = _P(ensure_local(m.storage_key, f"design/{m.id}")).read_bytes()
+    return images
+
+
+def _check_spec(spec: Dict[str, Any]) -> None:
+    for k in ("width", "height", "layers"):
+        if k not in spec:
+            raise HTTPException(400, f"Design is missing '{k}'")
+    if not (16 <= int(spec["width"]) <= 8000 and 16 <= int(spec["height"]) <= 8000):
+        raise HTTPException(400, "Design size must be between 16 and 8000 pixels")
+    if len(spec["layers"]) > 200:
+        raise HTTPException(400, "A design can have up to 200 layers")
+
+
 def _render_design(db: Session, user: User, spec: Dict[str, Any], name: str) -> MediaFile:
     import tempfile
     from pathlib import Path as _P
 
     from app.services import design as design_svc
     from app.services.media import ingest_file
-    from app.services.storage import ensure_local
 
-    images = {}
-    for ref, mid in (spec.get("refs") or {}).items():
-        m = get_owned(db, MediaFile, mid, user.id)
-        images[ref] = _P(ensure_local(m.storage_key, f"design/{m.id}")).read_bytes()
+    images = _design_images(db, user, spec)
     try:
         png = design_svc.render(spec, images)
     except Exception as exc:
@@ -470,6 +490,41 @@ def _render_design(db: Session, user: User, spec: Dict[str, Any], name: str) -> 
     m.width, m.height, m.status = spec["width"], spec["height"], "ready"
     _P(fh.name).unlink(missing_ok=True)
     return m
+
+
+class DesignSpecIn(BaseModel):
+    design: Dict[str, Any]
+    title: str = Field("Design", max_length=200)
+    project_id: Optional[str] = None
+
+
+@router.post("/designs/preview")
+def preview_design(body: DesignUpdate, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """A quick, smaller render of a design while it is being edited; nothing is saved."""
+    from fastapi import Response
+
+    from app.services import design as design_svc
+
+    _check_spec(body.design)
+    try:
+        png = design_svc.render(body.design, _design_images(db, user, body.design), max_side=960)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"Design could not be rendered: {exc}")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/designs/from-spec", status_code=201)
+def design_from_spec(body: DesignSpecIn, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Save a design as a new item: duplicate, resize to another format, or start from a blank canvas."""
+    _check_spec(body.design)
+    m = _render_design(db, user, body.design, f"design-{body.title[:30]}.png")
+    item = ContentItem(owner_id=user.id, project_id=body.project_id, kind="design", title=body.title,
+                       body=body.title, data={"design": body.design}, media_file_id=m.id)
+    db.add(item)
+    db.commit()
+    return item_out(db, item)
 
 
 @router.get("/designs/formats")
@@ -512,13 +567,15 @@ def update_design(cid: str, body: DesignUpdate, db: Session = Depends(get_db), u
     if item.kind != "design":
         raise HTTPException(400, "Not a design")
     spec = {**(item.data or {}).get("design", {}), **body.design}
-    for k in ("width", "height", "layers"):
-        if k not in spec:
-            raise HTTPException(400, f"Design is missing '{k}'")
+    _check_spec(spec)
+    old_media = item.media_file_id
     m = _render_design(db, user, spec, f"design-{item.id[:8]}.png")
     item.data = {**(item.data or {}), "design": spec}
     item.media_file_id = m.id
     if item.status in ("approved", "scheduled", "pending_approval"):
         item.status = "draft"  # edited designs need approval again
     db.commit()
+    if old_media and old_media != m.id:
+        _free_design_image(db, old_media)  # the previous render is no longer used: free its space
+        db.commit()
     return item_out(db, item)

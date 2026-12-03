@@ -542,3 +542,33 @@ def test_every_page_can_delete_its_own_items(auth):
     assert auth.delete(f"{API}/notifications/{items[0]['id']}").status_code == 200
     auth.delete(f"{API}/notifications")
     assert auth.get(f"{API}/notifications").json()["items"] == []
+
+
+def test_design_editor_preview_copy_and_effects(auth):
+    """Design Studio editor: live preview (nothing saved), save-as-new, re-save frees the old render."""
+    d = auth.post(f"{API}/designs", json={"format": "instagram_square", "headline": "Effects"}).json()
+    spec = d["data"]["design"]
+    spec["effects"] = {"vignette": 50, "grain": 20, "tint": "#F97316", "tint_strength": 10, "border_width": 12}
+    spec["layers"] += [
+        {"type": "ellipse", "x": 100, "y": 100, "w": 200, "h": 200, "fill": "#FACC15", "shadow": {"on": True}, "rotation": 15},
+        {"type": "text", "text": "Glow", "x": 80, "y": 600, "size": 90, "font": "Georgia", "glow": {"on": True}, "box": {"on": True}, "align": "center", "max_width": 900},
+        {"type": "line", "x": 50, "y": 900, "x2": 1000, "y2": 900, "width": 8, "color": "#FFFFFF", "opacity": 0.5},
+        {"type": "gradient", "color": "#FF0000AA", "color2": "#0000FF", "direction": "right", "from": 0},
+    ]
+    with SessionLocal() as db:
+        before = db.query(MediaFile).count()
+    r = auth.post(f"{API}/designs/preview", json={"design": spec})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content[:4] == b"\x89PNG"
+    with SessionLocal() as db:
+        assert db.query(MediaFile).count() == before  # previews are never stored
+    # bad specs are refused politely
+    assert auth.post(f"{API}/designs/preview", json={"design": {"width": 99999, "height": 10, "layers": []}}).status_code == 400
+    # save as a new design (duplicate / resize / blank canvas)
+    c = auth.post(f"{API}/designs/from-spec", json={"design": spec, "title": "Copy"})
+    assert c.status_code == 201 and c.json()["title"] == "Copy"
+    # re-saving replaces the picture and frees the old one
+    old = d["media_file_id"]
+    u = auth.put(f"{API}/designs/{d['id']}", json={"design": spec})
+    assert u.status_code == 200 and u.json()["media_file_id"] != old
+    with SessionLocal() as db:
+        assert db.get(MediaFile, old) is None
