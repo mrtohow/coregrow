@@ -279,11 +279,24 @@ export function autoSequence(d: Doc, m: MediaLike): { doc: Doc; changed: boolean
   return { doc: { ...d, timeline: { ...d.timeline, width: m.width, height: m.height, fps: m.fps }, export: { ...d.export, aspect } }, changed: true };
 }
 
-export function addText(d: Doc, at: number, text = "New title"): Doc {
+export function addText(d: Doc, at: number, text = "New title", style: Partial<ClipProps["style"]> = {}): Doc {
   let [doc, tid] = ensureTrack(clone(d), "text");
   const track = doc.tracks.find((t) => t.id === tid)!;
   const start = findSlot(track, at, 3);
-  return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, { id: uid(), media_id: null, start, in_point: 0, out_point: 3, link: null, props: { ...defaultProps(), text }, effects: [] }] }));
+  const props = defaultProps();
+  return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, { id: uid(), media_id: null, start, in_point: 0, out_point: 3, link: null, props: { ...props, text, style: { ...props.style, ...style } }, effects: [] }] }));
+}
+
+/** Title fonts that exist on both macOS and Windows (the export finds the same font file). */
+export const FONTS = ["Inter", "Arial", "Arial Black", "Helvetica", "Verdana", "Trebuchet MS", "Georgia", "Times New Roman", "Courier New", "Impact"];
+
+/** Put a transition of `type` between a clip and the next one, replacing any transition already there. */
+export function setTransition(d: Doc, clipId: string, type: string, duration: number): Doc {
+  const f = findClip(d, clipId);
+  if (!f) return d;
+  const had = f.track.transitions.some((x) => x.from_clip === clipId);
+  const cleared = had ? toggleTransition(d, clipId) : d;
+  return toggleTransition(cleared, clipId, type, duration);
 }
 
 /** An adjustment-layer clip: its grade/effects apply to every track below it for its duration. */

@@ -1,7 +1,7 @@
 "use client";
 import { ArrowDown, ArrowUp, Link2, Plus, Trash2, Unlink } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Clip, Doc, findClip, Fit, fits, frameAll, linkedIds, Mask, setSequenceSize, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
+import { Clip, Doc, findClip, Fit, FONTS, fits, frameAll, linkedIds, Mask, setSequenceSize, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
 import { api, API_URL } from "@/lib/api";
 import { PROFILE_LABEL } from "@/lib/format";
 import { uploadFile } from "@/lib/upload";
@@ -67,6 +67,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
 
   return (
     <div className="text-sm">
+      <div className="sticky top-0 z-10 border-b border-ink-700 bg-ink-900 px-3 py-2 text-xs font-semibold text-ink-50">Effect Controls</div>
       <Section title="Clip">
         <p className="truncate text-xs text-ink-100">{m?.filename || "Title"}</p>
         {m && <p className="text-[11px] text-ink-400">{m.width ? `${m.width}×${m.height} · ` : ""}{m.fps ? `${m.fps} fps · ` : ""}{m.duration_s?.toFixed(2)}s</p>}
@@ -95,6 +96,9 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
       {track.kind === "text" && (
         <Section title="Title">
           <Textarea value={p.text || ""} onChange={(e) => setP("text", e.target.value)} className="min-h-[60px]" />
+          <Select aria-label="Font" value={p.style.font} style={{ fontFamily: `"${p.style.font}", sans-serif` }} onChange={(e) => setP("style", { ...p.style, font: e.target.value })}>
+            {(FONTS.includes(p.style.font) ? FONTS : [p.style.font, ...FONTS]).map((x) => <option key={x} value={x}>{x}</option>)}
+          </Select>
           <div className="grid grid-cols-2 gap-2">
             <Select value={p.style.position} onChange={(e) => setP("style", { ...p.style, position: e.target.value })}>
               {["top", "center", "lower_third", "bottom"].map((x) => <option key={x} value={x}>{x.replace("_", " ")}</option>)}
@@ -178,7 +182,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
               onPick={(id) => setG("lut_id", id)} onUploaded={(id) => { onLutsChanged(); setG("lut_id", id); }} />
             {m && (m.kind === "video" || m.kind === "image") && <ExactFrame mediaId={m.id} grade={g} t={clip.in_point + rel * (p.speed || 1)} />}
           </Section>
-          {visual && <Section title="Transition to next clip">
+          {visual && <Section title="Video transition">
             {transition ? (
               <div className="flex items-center justify-between text-xs"><span>{transition.type.replace(/_/g, " ")} · {transition.duration.toFixed(2)}s</span>
                 <Button size="sm" variant="ghost" onClick={() => onChange(toggleTransition(doc, clip.id))}>Remove</Button></div>
@@ -233,7 +237,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
       )}
 
       {(visual || track.kind === "adjustment") && (
-        <Section title="Effects">
+        <Section title="Video effects">
           {clip.effects.map((e, i) => (
             <div key={i} className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={e.enabled} onChange={(ev) => set((c) => ({ ...c, effects: c.effects.map((x, j) => (j === i ? { ...x, enabled: ev.target.checked } : x)) }))} />

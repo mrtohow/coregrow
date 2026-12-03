@@ -206,3 +206,15 @@ def test_ai_model_choice_is_limited_to_known_models():
     assert [m["id"] for m in appkeys.MODELS] == ["gpt-5", "gpt-5-mini", "gpt-5-nano"]
     with pytest.raises(ValueError):
         appkeys.validate("openai_model", "gpt-4o; rm -rf /")
+
+
+def test_title_font_choice_falls_back_safely(tmp_path):
+    """Each editor font maps to a font file when installed; an unknown name uses the default bold sans."""
+    from pathlib import Path
+    from app.services import render
+    assert render._font_arg("No Such Font") == render._font_arg("Inter")
+    for name, files in render.FONT_FILES.items():
+        arg = render._font_arg(name)
+        assert arg.startswith("fontfile=") or arg == "font='Sans'"
+        if any(Path(f).exists() for f in files):
+            assert Path(next(f for f in files if Path(f).exists())).name.replace(":", "\\:") in arg

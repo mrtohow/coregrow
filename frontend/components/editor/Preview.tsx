@@ -221,7 +221,7 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
           <div key={t.id} className="pointer-events-none absolute inset-x-0 px-[4%] text-center font-semibold"
             style={{
               top: { top: "8%", center: "45%", bottom: "80%", lower_third: "72%" }[t.props.style.position],
-              color: t.props.style.color.slice(0, 7), fontSize: `${(t.props.style.size / 1080) * 100}cqh`,
+              color: t.props.style.color.slice(0, 7), fontFamily: `"${t.props.style.font}", Inter, sans-serif`, fontSize: `${(t.props.style.size / 1080) * 100}cqh`,
               textShadow: "0 2px 8px rgba(0,0,0,.6)", opacity: fadeGain(t, playhead),
             }}>
             <span style={t.props.style.box ? { background: "rgba(0,0,0,.6)", padding: "0.15em 0.4em" } : {}}>{t.props.text}</span>

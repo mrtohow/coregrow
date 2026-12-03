@@ -12,7 +12,11 @@ export const viewport: Viewport = { themeColor: "#0B0F17", width: "device-width"
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en-GB">
+    <html lang="en-GB" suppressHydrationWarning>
+      <head>
+        {/* apply the saved day / night theme before the first paint, so pages don't flash */}
+        <script dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem("cg-theme")==="light")document.documentElement.classList.add("light")}catch(e){}` }} />
+      </head>
       <body><AppShell>{children}</AppShell></body>
     </html>
   );

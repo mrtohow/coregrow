@@ -268,12 +268,32 @@ def _effect_filter(e, work_dir: str, lut_paths: Dict[str, str]) -> Optional[str]
     return None
 
 
-def _font_arg() -> str:
-    for f in ("/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf", "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
-              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-              "/System/Library/Fonts/Helvetica.ttc", "/Library/Fonts/Arial.ttf",
-              os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "segoeuib.ttf"),
-              os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arialbd.ttf")):
+_WIN_FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+_MAC_FONTS = "/System/Library/Fonts/Supplemental"
+# bold faces of the title fonts the editor offers (lib/cgproj.ts FONTS), on macOS, Windows and Linux
+FONT_FILES: Dict[str, List[str]] = {
+    "Inter": ["/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf", "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf"],
+    "Arial": [f"{_MAC_FONTS}/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf", os.path.join(_WIN_FONTS, "arialbd.ttf")],
+    "Arial Black": [f"{_MAC_FONTS}/Arial Black.ttf", os.path.join(_WIN_FONTS, "ariblk.ttf")],
+    "Helvetica": ["/System/Library/Fonts/Helvetica.ttc", os.path.join(_WIN_FONTS, "arialbd.ttf")],
+    "Verdana": [f"{_MAC_FONTS}/Verdana Bold.ttf", os.path.join(_WIN_FONTS, "verdanab.ttf")],
+    "Trebuchet MS": [f"{_MAC_FONTS}/Trebuchet MS Bold.ttf", os.path.join(_WIN_FONTS, "trebucbd.ttf")],
+    "Georgia": [f"{_MAC_FONTS}/Georgia Bold.ttf", os.path.join(_WIN_FONTS, "georgiab.ttf")],
+    "Times New Roman": [f"{_MAC_FONTS}/Times New Roman Bold.ttf", os.path.join(_WIN_FONTS, "timesbd.ttf")],
+    "Courier New": [f"{_MAC_FONTS}/Courier New Bold.ttf", os.path.join(_WIN_FONTS, "courbd.ttf")],
+    "Impact": [f"{_MAC_FONTS}/Impact.ttf", os.path.join(_WIN_FONTS, "impact.ttf")],
+}
+_FALLBACK_FONTS = [
+    "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf", "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", f"{_MAC_FONTS}/Arial Bold.ttf",
+    "/System/Library/Fonts/Helvetica.ttc", "/Library/Fonts/Arial.ttf",
+    os.path.join(_WIN_FONTS, "segoeuib.ttf"), os.path.join(_WIN_FONTS, "arialbd.ttf"),
+]
+
+
+def _font_arg(name: str = "Inter") -> str:
+    """drawtext font option for a title font; falls back to a plain bold sans when that font isn't installed."""
+    for f in [*FONT_FILES.get(name, []), *_FALLBACK_FONTS]:
         if Path(f).exists():
             return f"fontfile='{_esc(f)}'"
     return "font='Sans'"
@@ -428,7 +448,6 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
     filters.append(f"color=c=black:s={W}x{H}:r={fps}:d={D:.6f},format=yuv444p10le[base0]")
     cur = "base0"
     n = 0
-    font = _font_arg()
     tdir = Path(work_dir) / "text"
     tdir.mkdir(parents=True, exist_ok=True)
     mdir = Path(work_dir) / "masks"
@@ -471,7 +490,7 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
                     alpha = f":alpha='min(1,min((t-{c.start:.4f})/{fi:.4f},({c.end:.4f}-t)/{fo:.4f}))'"
                 nxt = f"base{n + 1}"
                 filters.append(
-                    f"[{cur}]drawtext={font}:textfile='{_esc(str(tf))}':fontsize={size}:fontcolor={_hex_to_ffcolor(st.color)}"
+                    f"[{cur}]drawtext={_font_arg(st.font)}:textfile='{_esc(str(tf))}':fontsize={size}:fontcolor={_hex_to_ffcolor(st.color)}"
                     f":x=(w-text_w)/2:y={y}{box}{alpha}:enable='between(t,{c.start:.4f},{c.end:.4f})'[{nxt}]")
                 cur = nxt
                 n += 1

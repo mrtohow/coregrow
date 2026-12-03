@@ -5,8 +5,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        brand: { DEFAULT: "#1688FF", 50: "#EAF4FF", 300: "#6FB5FF", 400: "#3D9BFF", 500: "#1688FF", 600: "#0B6FD6", 700: "#0A56A6" },
-        ink: { 950: "#07090D", 900: "#0B0F17", 850: "#0F141D", 800: "#131A25", 700: "#1B2431", 600: "#263142", 500: "#3A4659", 400: "#5B677A", 300: "#8A95A6", 200: "#B9C1CD", 100: "#E3E7ED", 50: "#F5F7FA" },
+        brand: { DEFAULT: "#1688FF", 50: "#EAF4FF", 300: "rgb(var(--brand-300) / <alpha-value>)", 400: "rgb(var(--brand-400) / <alpha-value>)", 500: "#1688FF", 600: "#0B6FD6", 700: "#0A56A6" },
+        ink: { 950: "rgb(var(--ink-950) / <alpha-value>)", 900: "rgb(var(--ink-900) / <alpha-value>)", 850: "rgb(var(--ink-850) / <alpha-value>)", 800: "rgb(var(--ink-800) / <alpha-value>)", 700: "rgb(var(--ink-700) / <alpha-value>)", 600: "rgb(var(--ink-600) / <alpha-value>)", 500: "rgb(var(--ink-500) / <alpha-value>)", 400: "rgb(var(--ink-400) / <alpha-value>)", 300: "rgb(var(--ink-300) / <alpha-value>)", 200: "rgb(var(--ink-200) / <alpha-value>)", 100: "rgb(var(--ink-100) / <alpha-value>)", 50: "rgb(var(--ink-50) / <alpha-value>)" },
       },
       fontFamily: { sans: ["var(--font-sans)", "Inter", "system-ui", "sans-serif"], mono: ["ui-monospace", "SFMono-Regular", "monospace"] },
       keyframes: { "fade-in": { from: { opacity: "0", transform: "translateY(4px)" }, to: { opacity: "1", transform: "none" } } },
