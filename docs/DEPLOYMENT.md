@@ -1,4 +1,4 @@
-# Deploying Coregrow AI
+# Deploying CoreGrow
 
 **Hostinger:** step-by-step for a download page on Business hosting and the full app on a VPS is in [deploy/hostinger/README.md](../deploy/hostinger/README.md).
 
@@ -42,7 +42,7 @@ The API and all workers must share the same database, Redis and storage bucket.
    FRONTEND_URL=https://app.coregrow.co.uk
    EMAIL_BACKEND=smtp
    SMTP_HOST=... SMTP_PORT=587 SMTP_USERNAME=... SMTP_PASSWORD=... SMTP_SECURITY=starttls
-   EMAIL_FROM=Coregrow AI <info@coregrow.co.uk>
+   EMAIL_FROM=CoreGrow <info@coregrow.co.uk>
    PROCESSING_LOCATION=cloud      # on cloud workers; the owner's computer runs with PROCESSING_LOCATION=local
    ```
    In production the API refuses to start in three cases:

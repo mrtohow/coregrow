@@ -134,7 +134,7 @@ export default function HardwarePage() {
                 <Meter icon={<Cpu className="h-3.5 w-3.5" />} label="CPU" value={m?.cpu_percent} history={hist.current.cpu} warn={95}
                   detail={`${machine.cpu_cores} cores / ${machine.cpu_threads} threads${m?.cpu_temperature_c != null ? ` · ${m.cpu_temperature_c}°C` : ""}`} />
                 <Meter icon={<MemoryStick className="h-3.5 w-3.5" />} label="Memory (RAM)" value={m?.ram_percent} history={hist.current.ram} warn={90}
-                  detail={`${bytes(m?.ram_used_bytes)} used of ${bytes(m?.ram_total_bytes)} · Coregrow ${bytes(m?.app_memory_bytes)}`} />
+                  detail={`${bytes(m?.ram_used_bytes)} used of ${bytes(m?.ram_total_bytes)} · CoreGrow ${bytes(m?.app_memory_bytes)}`} />
                 <div className="rounded-xl border border-ink-700 bg-ink-850 p-4">
                   <div className="flex items-center gap-2 text-xs text-ink-300"><HardDrive className="h-3.5 w-3.5" />Disk</div>
                   {m?.disks?.map((dk: any) => (
@@ -185,7 +185,7 @@ export default function HardwarePage() {
                           {!Object.keys(accel.encoders || {}).length && <tr><td colSpan={5} className="py-2 text-ink-400">No hardware encoder passed its test. Renders use libx264 / libx265 / ProRes (software).</td></tr>}
                         </tbody>
                       </table>
-                      <p className="text-[11px] text-ink-400">Each encoder and decoder is checked with a real test encode before it is used. If a hardware render fails on particular footage, Coregrow re-renders in software automatically and records it on the render.</p>
+                      <p className="text-[11px] text-ink-400">Each encoder and decoder is checked with a real test encode before it is used. If a hardware render fails on particular footage, CoreGrow re-renders in software automatically and records it on the render.</p>
                     </div>
                   ) : <Loading />}
                 </Card>
@@ -222,7 +222,7 @@ export default function HardwarePage() {
           <div className="grid gap-6 lg:grid-cols-2">
             {d.performance && <PerformanceForm initial={d.performance} owner={me?.user.role === "owner"} onSaved={q.reload} />}
             <Card title="Processing agents">
-              <p className="mb-3 text-xs text-ink-400">Mode: <b className="text-ink-200">{d.mode}</b>. A browser cannot reach your GPU, so the local agent (the Coregrow API/worker running on your computer) does the heavy work and reports here.</p>
+              <p className="mb-3 text-xs text-ink-400">Mode: <b className="text-ink-200">{d.mode}</b>. A browser cannot reach your GPU, so the local agent (the CoreGrow API/worker running on your computer) does the heavy work and reports here.</p>
               <ul className="space-y-2">
                 {d.agents?.map((a: any) => (
                   <li key={a.id} className="flex items-center gap-3 rounded-lg border border-ink-700 p-2.5 text-sm">

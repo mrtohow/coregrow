@@ -97,7 +97,7 @@ def _transition_type(name: str) -> str:
 
 def _parse_xml(raw: bytes) -> ET.Element:
     if b"<!entity" in raw.lower():
-        raise InterchangeError("This XML file defines entities, which Coregrow does not accept for safety.")
+        raise InterchangeError("This XML file defines entities, which CoreGrow does not accept for safety.")
     try:
         return ET.fromstring(raw)
     except ET.ParseError as exc:
@@ -129,7 +129,7 @@ def detect(filename: str, raw: bytes) -> str:
         return "fcpxml"
     if ext in (".otio", ".aaf"):
         raise InterchangeError(f"{ext} files are not supported yet. Export FCP 7 XML or EDL instead.")
-    raise InterchangeError("Not a timeline file Coregrow can read. Use FCP 7 XML (.xml), FCPXML (.fcpxml) or EDL (.edl).")
+    raise InterchangeError("Not a timeline file CoreGrow can read. Use FCP 7 XML (.xml), FCPXML (.fcpxml) or EDL (.edl).")
 
 
 def parse(filename: str, raw: bytes, fps_hint: Optional[str] = None, tc_offsets: Optional[Dict[str, float]] = None) -> ITimeline:
@@ -649,7 +649,7 @@ def to_xmeml(doc: cgproj.CgProj, media: Dict[str, dict]) -> bytes:
         ET.SubElement(tr, "enabled").text = "FALSE" if (t.hidden or (t.muted and t.kind == "audio")) else "TRUE"
         ET.SubElement(tr, "locked").text = "TRUE" if t.locked else "FALSE"
     if skipped:
-        root.append(ET.Comment(f" {skipped} title/adjustment clip(s) are Coregrow-only and were not exported "))
+        root.append(ET.Comment(f" {skipped} title/adjustment clip(s) are CoreGrow-only and were not exported "))
     ET.indent(root)
     return b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(root, encoding="utf-8")
 

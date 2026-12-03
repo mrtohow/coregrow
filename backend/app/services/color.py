@@ -115,7 +115,7 @@ def write_cube(path: str, profile: str, exposure_stops: float = 0.0, temp: float
         raise ValueError(f"Log transform requested for non-log profile '{profile}'")
     m = gamut_matrix(profile)
     wb = kelvin_to_gains(temp, tint)
-    lines = [f'TITLE "Coregrow {PROFILES[profile]} to Rec.709"', f"LUT_3D_SIZE {size}",
+    lines = [f'TITLE "CoreGrow {PROFILES[profile]} to Rec.709"', f"LUT_3D_SIZE {size}",
              "DOMAIN_MIN 0.0 0.0 0.0", "DOMAIN_MAX 1.0 1.0 1.0"]
     step = 1.0 / (size - 1)
     for b in range(size):  # .cube order: red changes fastest

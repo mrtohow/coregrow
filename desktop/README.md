@@ -1,8 +1,8 @@
-# Coregrow AI — desktop app
+# CoreGrow — desktop app
 
-A real desktop app for macOS and Windows, from one codebase, that runs Coregrow AI **entirely on your own computer**:
+A real desktop app for macOS and Windows, from one codebase, that runs CoreGrow **entirely on your own computer**:
 
-- **Coregrow server**: FastAPI, bundled with PyInstaller. It is the local processing agent: it detects the GPU, tests hardware encoders/decoders, and does renders, proxies, waveforms and analysis.
+- **CoreGrow server**: FastAPI, bundled with PyInstaller. It is the local processing agent: it detects the GPU, tests hardware encoders/decoders, and does renders, proxies, waveforms and analysis.
 - **Web UI**: Next.js standalone, run by Electron's built-in Node.
 - **FFmpeg + ffprobe**: bundled.
 
@@ -10,7 +10,7 @@ Opening the app starts the server and the UI (on `127.0.0.1` only, ports 47800/4
 
 ## Install (macOS)
 
-1. Open `dist/Coregrow-AI-<version>-<arch>.dmg` and drag **Coregrow AI** onto **Applications**.
+1. Open `dist/CoreGrow-<version>-<arch>.dmg` and drag **CoreGrow** onto **Applications**.
 2. Open it from Applications or Launchpad. The first launch takes up to a minute while macOS checks the new app. Later launches take a few seconds.
 3. **First run:** you're asked to create the owner account (email + password, at least 12 characters). This only works while no account exists, and only from this computer.
 
@@ -18,7 +18,7 @@ The app is **not code-signed** (that needs an Apple Developer ID, £79/year). On
 
 ## Where your data lives
 
-`~/Library/Application Support/Coregrow AI/` (menu **Coregrow → Open data folder**):
+`~/Library/Application Support/Coregrow AI/` (menu **CoreGrow → Open data folder**):
 
 | | |
 |---|---|
@@ -28,7 +28,7 @@ The app is **not code-signed** (that needs an Apple Developer ID, £79/year). On
 | `.env` | generated secrets + your settings (SMTP for Forgot password, `OPENAI_API_KEY`) |
 | `logs/` | server and UI logs |
 
-Edit `.env` from **Coregrow → Edit settings file**, then quit and reopen the app. Back up this whole folder; it also contains the keys that decrypt connected social accounts.
+Edit `.env` from **CoreGrow → Edit settings file**, then quit and reopen the app. Back up this whole folder; it also contains the keys that decrypt connected social accounts.
 
 ## One codebase, both platforms
 
@@ -43,7 +43,7 @@ The same code builds the Mac and Windows apps. Platform differences are handled 
 |---|---|---|
 | macOS Intel `.dmg` | this Mac, or GitHub Actions `macos-15-intel` | **Built and tested on a real Mac** |
 | macOS Apple Silicon `.dmg` | GitHub Actions `macos-15` (or any M-series Mac) | Ready to build. Not yet run |
-| Windows `Coregrow-AI-Setup.exe` | GitHub Actions `windows-latest` (or any Windows 10/11 PC) | Ready to build. Not yet run |
+| Windows `CoreGrow-Setup.exe` | GitHub Actions `windows-latest` (or any Windows 10/11 PC) | Ready to build. Not yet run |
 
 ### Automatic builds (GitHub Actions)
 
@@ -61,7 +61,7 @@ Run on the platform you're building for. PyInstaller can't cross-compile.
 ```bash
 cd desktop
 npm install
-node scripts/build.mjs --package          # macOS → dist/Coregrow-AI-<version>-<arch>.dmg · Windows → dist/Coregrow-AI-Setup-<version>.exe
+node scripts/build.mjs --package          # macOS → dist/CoreGrow-<version>-<arch>.dmg · Windows → dist/CoreGrow-Setup-<version>.exe
 node scripts/smoke.mjs                    # optional: test the bundled server
 npm start                                 # run from build/ without packaging (COREGROW_DATA_DIR=<folder> for a test folder)
 ```
@@ -70,7 +70,7 @@ Needs Python 3.9+ with `pip install -r backend/requirements.txt pyinstaller` (se
 
 ### Windows notes
 
-- Install: run `Coregrow-AI-Setup.exe`. You can choose the folder, and it adds Start-menu and desktop shortcuts. Data lives in `%APPDATA%\Coregrow AI\`.
+- Install: run `CoreGrow-Setup.exe`. You can choose the folder, and it adds Start-menu and desktop shortcuts. Data lives in `%APPDATA%\Coregrow AI\`.
 - SmartScreen will say "Windows protected your PC" because the installer isn't signed. Click **More info → Run anyway**. Signing needs a code-signing certificate.
 - GPU: NVIDIA (NVENC), AMD (AMF) and Intel (Quick Sync) encoders are used when the driver supports them. Each one is tested before use. Otherwise it falls back to the CPU.
 

@@ -30,7 +30,7 @@ async def lifespan(_app):
 
 app = FastAPI(
     lifespan=lifespan,
-    title="Coregrow AI API",
+    title="CoreGrow API",
     version="1.0.0",
     description="Private AI workforce platform: research, content, design, video editing, approvals and publishing. "
                 "We Listen. We Seek the Solution. We Share the Success.",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Coregrow AI online, on a Hostinger VPS (Ubuntu 22.04/24.04). Run on the VPS as root:
+# CoreGrow online, on a Hostinger VPS (Ubuntu 22.04/24.04). Run on the VPS as root:
 #   sudo bash deploy/hostinger/vps/install.sh
 # First run: asks for your domains and email (SMTP) settings, generates every secret, starts the app,
 # gets HTTPS certificates, and asks you to set the owner password. Nothing secret is printed or stored in git:
@@ -69,7 +69,7 @@ PROCESSING_LOCATION=cloud
 GPU_ENCODING=false
 HW_DECODING=false
 EMAIL_BACKEND=smtp
-EMAIL_FROM=$(q "Coregrow AI <$OWNER_EMAIL>")
+EMAIL_FROM=$(q "CoreGrow <$OWNER_EMAIL>")
 SMTP_HOST=$(q "$SMTP_HOST")
 SMTP_PORT=$SMTP_PORT
 SMTP_SECURITY=$SMTP_SECURITY
@@ -91,7 +91,7 @@ for d in "$APP_DOMAIN" "$API_DOMAIN"; do
 done
 
 # ---- Build and start
-say "Building and starting Coregrow AI (the first build takes several minutes)"
+say "Building and starting CoreGrow (the first build takes several minutes)"
 mkdir -p backups
 docker compose up -d --build --remove-orphans
 say "Waiting for the API"

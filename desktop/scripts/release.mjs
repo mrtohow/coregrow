@@ -49,10 +49,10 @@ if (fs.existsSync(lock)) {
 const author = ["-c", "user.name=mrtohow", "-c", "user.email=200998010+mrtohow@users.noreply.github.com"];
 sh("git", ["add", pkgPath, ...(fs.existsSync(lock) ? [lock] : [])]);
 sh("git", [...author, "commit", "-q", "-m", `Release ${tag}\n\n${notes}`]);
-sh("git", [...author, "tag", "-a", tag, "-m", `Coregrow AI ${next}\n\n${notes}`]);
+sh("git", [...author, "tag", "-a", tag, "-m", `CoreGrow ${next}\n\n${notes}`]);
 sh("git", ["push", "-q", "origin", "main"]);
 sh("git", ["push", "-q", "origin", tag]);
 // the build may create the release first when it attaches a file: then just set the title and notes
-try { sh("gh", ["release", "create", tag, "--verify-tag", "--title", `Coregrow AI ${next}`, "--notes", notes]); }
-catch { sh("gh", ["release", "edit", tag, "--title", `Coregrow AI ${next}`, "--notes", notes]); }
+try { sh("gh", ["release", "create", tag, "--verify-tag", "--title", `CoreGrow ${next}`, "--notes", notes]); }
+catch { sh("gh", ["release", "edit", tag, "--title", `CoreGrow ${next}`, "--notes", notes]); }
 console.log(`Released ${tag}. GitHub Actions is building the installers now; follow it with: gh run watch`);

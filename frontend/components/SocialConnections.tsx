@@ -28,7 +28,7 @@ export function SocialConnections({ owner, onChange }: { owner: boolean; onChang
   }
 
   async function disconnect(a: any) {
-    if (!confirm(`Disconnect ${a.account_name} (${a.platform})?\n\nCoregrow AI forgets its sign-in and cancels posts still scheduled to it. You can connect it again at any time.`)) return;
+    if (!confirm(`Disconnect ${a.account_name} (${a.platform})?\n\nCoreGrow forgets its sign-in and cancels posts still scheduled to it. You can connect it again at any time.`)) return;
     setErr(null); setBusy(a.id);
     try { await api(`/social/accounts/${a.id}`, { method: "DELETE" }); accounts.reload(); onChange?.(); }
     catch (e: any) { setErr(e.message); }
@@ -90,7 +90,7 @@ export function SocialConnections({ owner, onChange }: { owner: boolean; onChang
           );
         })}
       </ul>
-      <p className="text-[11px] text-ink-400">Connecting opens the platform&apos;s own sign-in page in your web browser. Coregrow AI never sees your password, only a permission you can take back here at any time.</p>
+      <p className="text-[11px] text-ink-400">Connecting opens the platform&apos;s own sign-in page in your web browser. CoreGrow never sees your password, only a permission you can take back here at any time.</p>
     </div>
   );
 }

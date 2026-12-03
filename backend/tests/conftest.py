@@ -52,7 +52,7 @@ def fresh_db():
     u = User(email=OWNER["email"], password_hash=hash_password(OWNER["password"]), role="owner")
     db.add(u)
     db.flush()
-    db.add(Profile(user_id=u.id, company="Coregrow"))
+    db.add(Profile(user_id=u.id, company="CoreGrow"))
     db.commit()
     db.close()
     yield

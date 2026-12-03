@@ -68,12 +68,12 @@ export default function Brand() {
           </ul>
           <div className="space-y-2">
             <Input placeholder="Name (e.g. Tone)" value={voice.name} onChange={(e) => setVoice({ ...voice, name: e.target.value })} />
-            <Textarea placeholder="Describe how Coregrow sounds…" value={voice.text} onChange={(e) => setVoice({ ...voice, text: e.target.value })} className="min-h-[60px]" />
+            <Textarea placeholder="Describe how CoreGrow sounds…" value={voice.text} onChange={(e) => setVoice({ ...voice, text: e.target.value })} className="min-h-[60px]" />
             <Button disabled={!voice.name || !voice.text} onClick={() => { add({ kind: "voice", name: voice.name, value: { text: voice.text } }); setVoice({ name: "", text: "" }); }}>Add</Button>
           </div>
         </Card>
         <Card title="LUTs">
-          <p className="mb-3 text-xs text-ink-300">LUTs are never applied blindly: each one declares its input profile, and the editor only offers it for clips with that profile. Coregrow already includes a colour-managed S-Log3 → Rec.709 transform, so a LUT is optional (e.g. Sony’s official or a creative look).</p>
+          <p className="mb-3 text-xs text-ink-300">LUTs are never applied blindly: each one declares its input profile, and the editor only offers it for clips with that profile. CoreGrow already includes a colour-managed S-Log3 → Rec.709 transform, so a LUT is optional (e.g. Sony’s official or a creative look).</p>
           <ul className="mb-3 space-y-1 text-xs">{by("lut").map((l) => <li key={l.id} className="flex items-center gap-2"><span className="flex-1">{l.name}</span><Badge tone="purple">{PROFILE_LABEL[l.value.input_profile]}</Badge><button aria-label="Delete" onClick={() => del(l.id)}><Trash2 className="h-3.5 w-3.5 text-ink-400" /></button></li>)}</ul>
           <div className="flex flex-wrap items-end gap-2">
             <div><Label>Input profile</Label><Select value={lutProfile} onChange={(e) => setLutProfile(e.target.value)} className="w-auto">

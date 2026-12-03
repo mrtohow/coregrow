@@ -4,7 +4,7 @@
   python -m app.cli set-password --email info@coregrow.co.uk   (prompts; signs out all sessions)
   python -m app.cli set-owner-email --email info@coregrow.co.uk
   python -m app.cli send-test-email                             (checks SMTP settings with a real message)
-  python -m app.cli seed-brand                                   (Coregrow colours + philosophy)
+  python -m app.cli seed-brand                                   (CoreGrow colours + philosophy)
   python -m app.cli backup-db /path/to/backup.json              (logical JSON backup of projects/timelines)
 """
 import argparse
@@ -20,12 +20,12 @@ from app.security import hash_password
 def create_owner(email: str, password: str = None) -> None:
     db = SessionLocal()
     if db.query(User).filter_by(role="owner").first():
-        sys.exit("An owner already exists. Coregrow is a private, single-owner system.")
+        sys.exit("An owner already exists. CoreGrow is a private, single-owner system.")
     pw = password or _prompt_password()
     u = User(email=email.lower(), password_hash=hash_password(pw), role="owner")
     db.add(u)
     db.flush()
-    db.add(Profile(user_id=u.id, display_name=email.split("@")[0], company="Coregrow", industry="Digital growth & content for SMEs"))
+    db.add(Profile(user_id=u.id, display_name=email.split("@")[0], company="CoreGrow", industry="Digital growth & content for SMEs"))
     db.commit()
     print(f"Owner {email} created.")
 

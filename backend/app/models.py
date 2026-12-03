@@ -1,4 +1,4 @@
-"""Database schema for Coregrow AI.
+"""Database schema for CoreGrow.
 
 Portable across PostgreSQL (production) and SQLite (local tests): UUIDs are stored as
 36-char strings and structured data uses the generic JSON type (JSONB on Postgres via
@@ -74,7 +74,7 @@ class Profile(TimestampMixin, Base):
     __tablename__ = "profiles"
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
     display_name: Mapped[str] = mapped_column(String(120), default="")
-    company: Mapped[str] = mapped_column(String(160), default="Coregrow")
+    company: Mapped[str] = mapped_column(String(160), default="CoreGrow")
     industry: Mapped[str] = mapped_column(String(160), default="")
     timezone: Mapped[str] = mapped_column(String(60), default="Europe/London")
     preferences: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict)

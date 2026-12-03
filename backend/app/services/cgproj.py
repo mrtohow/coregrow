@@ -1,4 +1,4 @@
-"""The native Coregrow project format (.cgproj).
+"""The native CoreGrow project format (.cgproj).
 
 A .cgproj file is a versioned JSON document holding *instructions* — tracks, clips, trims,
 effects, transitions, keyframes, colour grades, captions, audio and export settings — plus

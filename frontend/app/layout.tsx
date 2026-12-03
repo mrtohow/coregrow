@@ -3,7 +3,7 @@ import { AppShell } from "@/components/AppShell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Coregrow AI",
+  title: "CoreGrow",
   description: "Private AI workforce: research, content, design, video and publishing.",
   icons: { icon: "/logo-mark.svg" },
   robots: { index: false, follow: false },

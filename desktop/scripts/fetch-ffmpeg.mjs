@@ -1,6 +1,6 @@
 // Downloads a pinned, static FFmpeg + ffprobe for the platform being built into desktop/vendor/ffmpeg/<platform>-<arch>/.
 //   node scripts/fetch-ffmpeg.mjs [--platform darwin|win32] [--arch x64|arm64]
-// Builds include the hardware encoders Coregrow tests at start-up:
+// Builds include the hardware encoders CoreGrow tests at start-up:
 //   macOS: VideoToolbox.  Windows: NVENC/CUDA (NVIDIA), AMF (AMD), QSV (Intel), D3D11VA.
 // Licences: these are GPL builds. Fine for private use; check before redistributing the app.
 import { execFileSync } from "node:child_process";

@@ -25,7 +25,7 @@ export type TitleTemplate = { name: string; hint: string; text: string; length?:
 /** Ready-made titles: click one to add it at the playhead (or apply it to the selected title). */
 export const TEMPLATES: TitleTemplate[] = [
   { name: "Lower third", hint: "Name and job title", text: "Jane Doe", length: 5,
-    style: { font: "Avenir Next", font_style: "Bold", size: 56, position: "lower_third", align: "left", box: true, box_color: "#000000B3", sub: "Founder, Coregrow", sub_color: "#3D9BFF", sub_scale: 0.55, anim_in: "slide_right", anim_out: "fade", anim_duration: 0.6 } },
+    style: { font: "Avenir Next", font_style: "Bold", size: 56, position: "lower_third", align: "left", box: true, box_color: "#000000B3", sub: "Founder, CoreGrow", sub_color: "#3D9BFF", sub_scale: 0.55, anim_in: "slide_right", anim_out: "fade", anim_duration: 0.6 } },
   { name: "Big title", hint: "Bold centred headline", text: "Your headline", length: 4,
     style: { font: "Futura", font_style: "Condensed ExtraBold", size: 140, position: "center", uppercase: true, stroke: 3, shadow: true, anim_in: "pop", anim_out: "fade", anim_duration: 0.5 } },
   { name: "Subscribe", hint: "Call to action", text: "SUBSCRIBE", length: 4,
@@ -41,7 +41,7 @@ export const TEMPLATES: TitleTemplate[] = [
   { name: "Neon", hint: "Glowing sign", text: "OPEN LATE", length: 4,
     style: { font: "Avenir Next", font_style: "Heavy", size: 110, position: "center", uppercase: true, color: "#FFFFFF", glow: true, glow_color: "#EC4899", shadow: false, anim_in: "zoom_out", anim_out: "fade", anim_duration: 0.7 } },
   { name: "Cinematic", hint: "Elegant film title", text: "THE JOURNEY", length: 5,
-    style: { font: "Didot", font_style: "Regular", size: 96, position: "center", uppercase: true, shadow: true, sub: "a Coregrow film", sub_scale: 0.3, sub_font_style: "Italic", anim_in: "fade", anim_out: "fade", anim_duration: 1.5 } },
+    style: { font: "Didot", font_style: "Regular", size: 96, position: "center", uppercase: true, shadow: true, sub: "a CoreGrow film", sub_scale: 0.3, sub_font_style: "Italic", anim_in: "fade", anim_out: "fade", anim_duration: 1.5 } },
   { name: "Minimal caption", hint: "Simple subtitle line", text: "Say something simple", length: 4,
     style: { font: "Helvetica Neue", font_style: "Medium", size: 44, position: "bottom", align: "center", shadow: true, anim_in: "fade", anim_out: "fade", anim_duration: 0.3 } },
   { name: "Handwritten", hint: "Personal note", text: "Thank you!", length: 4,

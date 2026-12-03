@@ -33,7 +33,7 @@ export default function Dashboard() {
             <Card title="Current projects" action={<Link className="text-xs text-brand-300" href="/video">All projects</Link>} className="lg:col-span-2">
               {!data.projects.length ? (
                 <Empty icon={<Clapperboard className="h-6 w-6" />} title="No projects yet" action={<Link href="/video" className="text-sm text-brand-300">Create your first video project →</Link>}>
-                  Upload footage, let the AI analyse it, and edit in the Coregrow Video Editor.
+                  Upload footage, let the AI analyse it, and edit in the CoreGrow Video Editor.
                 </Empty>
               ) : (
                 <ul className="divide-y divide-ink-700">

@@ -1,4 +1,4 @@
-"""The Coregrow AI workforce: specialised agents and the orchestrator that plans and runs them.
+"""The CoreGrow workforce: specialised agents and the orchestrator that plans and runs them.
 
 Hard rule: no agent can publish. The Publishing Manager can only *prepare* posts and open
 approval requests; publishing happens through the Publishing service after the owner approves.
@@ -37,13 +37,13 @@ class Ctx:
         assets = self.db.query(BrandAsset).filter_by(owner_id=self.owner_id).all()
         colours = {a.name: a.value.get("hex") for a in assets if a.kind == "colour"}
         voice = [a.value.get("text") for a in assets if a.kind in ("voice", "guideline") and a.value.get("text")]
-        return {"company": prof.company if prof else "Coregrow", "industry": prof.industry if prof else "",
+        return {"company": prof.company if prof else "CoreGrow", "industry": prof.industry if prof else "",
                 "philosophy": PHILOSOPHY, "colours": colours, "voice": voice,
                 "primary": colours.get("Primary") or "#1688FF"}
 
     def system(self, role: str) -> str:
         b = self.brand()
-        return (f"You are the {role} in Coregrow AI, the private digital workforce of {b['company']}"
+        return (f"You are the {role} in CoreGrow, the private digital workforce of {b['company']}"
                 f"{' (' + b['industry'] + ')' if b['industry'] else ''}. Company philosophy: {PHILOSOPHY} "
                 f"Brand voice: {'; '.join(b['voice']) or 'confident, warm, plain-spoken UK English'}. "
                 "Be specific and practical. Never invent statistics, quotes or sources; if something is an "

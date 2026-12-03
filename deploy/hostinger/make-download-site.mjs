@@ -14,7 +14,7 @@ const args = process.argv.slice(2);
 const all = (n) => args.flatMap((a, i) => (a === `--${n}` ? [args[i + 1]] : []));
 const version = JSON.parse(fs.readFileSync(path.join(ROOT, "desktop", "package.json"), "utf8")).version;
 
-const NAMES = { mac_arm64: "Coregrow-AI-Mac-AppleSilicon.dmg", mac_x64: "Coregrow-AI-Mac-Intel.dmg", win_x64: "Coregrow-AI-Windows-Setup.exe" };
+const NAMES = { mac_arm64: "CoreGrow-Mac-AppleSilicon.dmg", mac_x64: "CoreGrow-Mac-Intel.dmg", win_x64: "CoreGrow-Windows-Setup.exe" };
 function kind(file) {
   if (/\.exe$/i.test(file) && !/uninstall/i.test(file)) return "win_x64";
   if (/\.dmg$/i.test(file)) return /arm64/i.test(file) ? "mac_arm64" : /x64/i.test(file) ? "mac_x64" : null;

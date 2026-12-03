@@ -1,4 +1,4 @@
-// Coregrow native project format (.cgproj v2) — mirrors backend/app/services/cgproj.py.
+// CoreGrow native project format (.cgproj v2) — mirrors backend/app/services/cgproj.py.
 // Pure, immutable editing operations used by the Video Editor (unit tested in tests/).
 
 export type Keyframe = { t: number; v: number };

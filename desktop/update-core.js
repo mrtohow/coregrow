@@ -43,7 +43,7 @@ function get(url, { json = false, to = null, onProgress = null, redirects = 5 } 
   return new Promise((resolve, reject) => {
     if (!allowed(url)) return reject(new Error(`Refusing to download from ${url}`));
     const lib = url.startsWith("http:") ? require("http") : https;
-    const req = lib.get(url, { headers: { "User-Agent": "Coregrow-AI-Updater", Accept: json ? "application/vnd.github+json" : "application/octet-stream" } }, (res) => {
+    const req = lib.get(url, { headers: { "User-Agent": "CoreGrow-Updater", Accept: json ? "application/vnd.github+json" : "application/octet-stream" } }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
         res.resume();
         return get(new URL(res.headers.location, url).toString(), { json, to, onProgress, redirects: redirects - 1 }).then(resolve, reject);
@@ -113,7 +113,8 @@ function macAppPath(execPath) {
   return m[1];
 }
 
-/** Shell script that waits for the app to quit, swaps in the new version and (optionally) reopens it. */
+/** Shell script that waits for the app to quit, swaps in the new version and (optionally) reopens it.
+ *  The new bundle keeps its own name, so a renamed app ("Coregrow AI.app" → "CoreGrow.app") replaces the old one. */
 function macInstallScript() {
   return `#!/bin/bash
 # args: <pid of the running app> <downloaded .dmg> <path of the installed .app> <reopen: 1|0>
@@ -122,10 +123,11 @@ for i in $(seq 1 600); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
 M="$(mktemp -d)"
 hdiutil attach -nobrowse -quiet -mountpoint "$M" "$dmg" || { echo "could not open the disk image"; exit 1; }
 src="$(ls -d "$M"/*.app | head -1)"
-new="$app.update-$$"
+dest="$(dirname "$app")/$(basename "$src")"
+new="$dest.update-$$"
 rm -rf "$new"
 if ditto "$src" "$new"; then
-  rm -rf "$app" && mv "$new" "$app" && echo "installed" || echo "could not replace the app"
+  if rm -rf "$app" && rm -rf "$dest" && mv "$new" "$dest"; then echo "installed"; app="$dest"; else echo "could not replace the app"; fi
 else
   echo "could not copy the new version"; rm -rf "$new"
 fi
@@ -137,4 +139,15 @@ exit 0
 `;
 }
 
-module.exports = { REPO, FEED, newer, pickAsset, allowed, check, download, sha256, macAppPath, macInstallScript };
+/** PowerShell for Windows: wait for the app to quit, run the Setup silently, then reopen the app. The program
+ *  file may have a new name after a rename, so it reopens the newest .exe in the install folder. */
+function winInstallCommand(pid, installer, exe, reopen) {
+  const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  return `Wait-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; ` +
+    `Start-Process -FilePath ${q(installer)} -ArgumentList '/S' -Wait; ` +
+    (reopen ? `$d = Split-Path ${q(exe)}; ` +
+      `$n = Get-ChildItem -Path $d -Filter *.exe | Where-Object { $_.Name -notlike 'Uninstall*' -and $_.Name -notlike 'elevate*' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1; ` +
+      `if ($n) { Start-Process -FilePath $n.FullName } else { Start-Process -FilePath ${q(exe)} }` : "");
+}
+
+module.exports = { REPO, FEED, newer, pickAsset, allowed, check, download, sha256, macAppPath, macInstallScript, winInstallCommand };

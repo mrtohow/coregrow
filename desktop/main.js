@@ -1,5 +1,5 @@
-// Coregrow AI desktop app.
-// Starts the bundled Coregrow server (FastAPI + FFmpeg, the local processing agent that uses this
+// CoreGrow desktop app.
+// Starts the bundled CoreGrow server (FastAPI + FFmpeg, the local processing agent that uses this
 // computer's GPU) and the bundled web UI, shows them in a native window, and stops both on quit.
 const { app, BrowserWindow, dialog, Menu, shell } = require("electron");
 const { spawn } = require("child_process");
@@ -19,6 +19,10 @@ const IS_WIN = process.platform === "win32";
 let dataDir, logsDir, splash, win;
 const children = [];
 let quitting = false;
+
+// The app was called "Coregrow AI" before it became "CoreGrow": keep using that data folder (projects,
+// media, database, settings) so the rename never loses anything. Must be set before anything reads userData.
+app.setPath("userData", path.join(app.getPath("appData"), "Coregrow AI"));
 
 const primary = app.requestSingleInstanceLock();  // a second launch just focuses the running window
 if (!primary) app.quit();
@@ -60,7 +64,7 @@ function start(name, cmd, args, env, opts = {}) {
   child.on("exit", (code) => {
     log.write(`---- ${name} exited (${code})\n`);
     if (!quitting && win) {
-      dialog.showErrorBox("Coregrow AI stopped", `The ${name} process stopped unexpectedly (code ${code}).\nDetails: ${path.join(logsDir, name + ".log")}\nReopen the app to restart it.`);
+      dialog.showErrorBox("CoreGrow stopped", `The ${name} process stopped unexpectedly (code ${code}).\nDetails: ${path.join(logsDir, name + ".log")}\nReopen the app to restart it.`);
     }
   });
   children.push(child);
@@ -99,7 +103,7 @@ function menu() {
     ] },
     { label: "View", submenu: [{ role: "reload" }, { role: "forceReload" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }] },
     { role: "windowMenu" },
-    { label: "Coregrow", submenu: [
+    { label: "CoreGrow", submenu: [
       { label: "Open data folder (media, database, renders)", click: open(dataDir) },
       { label: "Edit settings file (email, OpenAI key)…", click: () => {
         const f = path.join(dataDir, ".env");
@@ -132,7 +136,7 @@ async function boot() {
   splash.loadFile(path.join(__dirname, "splash.html"));
 
   for (const p of [API_PORT, WEB_PORT]) {
-    if (!(await portFree(p))) return fail("Coregrow AI cannot start", `Port ${p} on this computer is already in use (is Coregrow AI already running?). Close the other program and try again.`);
+    if (!(await portFree(p))) return fail("CoreGrow cannot start", `Port ${p} on this computer is already in use (is CoreGrow already running?). Close the other program and try again.`);
   }
 
   const ffDir = path.join(RES, "ffmpeg");
@@ -149,11 +153,11 @@ async function boot() {
   try {
     await Promise.all([waitFor(`${API}/health`, 120000, api), waitFor(`${WEB}/login`, 60000, web)]);
   } catch (e) {
-    return fail("Coregrow AI could not start", `The ${String(e.message)}. See the logs in:\n${logsDir}`);
+    return fail("CoreGrow could not start", `The ${String(e.message)}. See the logs in:\n${logsDir}`);
   }
 
   win = new BrowserWindow({
-    width: 1480, height: 920, minWidth: 1024, minHeight: 640, show: false, backgroundColor: "#0b1220", title: "Coregrow AI",
+    width: 1480, height: 920, minWidth: 1024, minHeight: 640, show: false, backgroundColor: "#0b1220", title: "CoreGrow",
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
   });
   const isApi = (u) => u.startsWith(API + "/");

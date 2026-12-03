@@ -38,7 +38,7 @@ function LoginForm() {
         <div className="mb-8 flex items-center gap-3">
           <Logo className="h-9 w-9" />
           <div>
-            <div className="text-lg font-semibold">Coregrow <span className="text-brand-400">AI</span></div>
+            <div className="text-lg font-semibold">Core<span className="text-brand-400">Grow</span></div>
             <div className="text-xs text-ink-300">Private owner access</div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-"""Entry point used by the Coregrow AI desktop app (also the PyInstaller target).
+"""Entry point used by the CoreGrow desktop app (also the PyInstaller target).
 
 The desktop app starts this process and passes:
   COREGROW_DATA_DIR   folder for the database, original media, proxies, renders and settings
@@ -26,13 +26,13 @@ def _first_run_env(data: Path) -> None:
         return
     from cryptography.fernet import Fernet
     env.write_text(
-        "# Coregrow AI desktop settings. Edit, then quit and reopen the app.\n"
+        "# CoreGrow desktop settings. Edit, then quit and reopen the app.\n"
         "# Generated on first run. Keep this file private; back it up with the rest of this folder.\n"
         f"SECRET_KEY={secrets.token_urlsafe(64)}\n"
         f"CREDENTIALS_ENCRYPTION_KEY={Fernet.generate_key().decode()}\n"
         "\n# ---- AI (optional)\nOPENAI_API_KEY=\n"
         "\n# ---- Email: needed for Forgot password. Until set and tested, reset emails go to the outbox folder only.\n"
-        "EMAIL_BACKEND=console\nEMAIL_FROM=Coregrow AI <info@coregrow.co.uk>\n"
+        "EMAIL_BACKEND=console\nEMAIL_FROM=CoreGrow <info@coregrow.co.uk>\n"
         "SMTP_HOST=\nSMTP_PORT=587\nSMTP_USERNAME=\nSMTP_PASSWORD=\nSMTP_SECURITY=starttls\n"
         "\n# ---- Hardware\nGPU_ENCODING=true\nHW_DECODING=true\nRENDER_MEMORY_LIMIT_PERCENT=70\n",
         encoding="utf-8")

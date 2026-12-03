@@ -198,7 +198,7 @@ def test_multitrack_timeline_saves_reopens_and_renders(auth, tmp_path):
             {"start": 0.5, "in_point": 0, "out_point": 2, "props": {"grade": {"saturation": -60, "contrast": 20}}},
         ]},
         {"kind": "text", "name": "T1", "clips": [
-            {"start": 0, "in_point": 0, "out_point": 2, "props": {"text": "Coregrow"}},
+            {"start": 0, "in_point": 0, "out_point": 2, "props": {"text": "CoreGrow"}},
         ]},
         {"kind": "video", "name": "V3 (hidden)", "hidden": True, "clips": [
             {"media_id": b["id"], "start": 0, "in_point": 0, "out_point": 2},

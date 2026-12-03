@@ -1,4 +1,4 @@
-# Coregrow AI online, on one Hostinger VPS (Ubuntu 24.04). Started by install.sh; do not run by hand
+# CoreGrow online, on one Hostinger VPS (Ubuntu 24.04). Started by install.sh; do not run by hand
 # before install.sh has written .env and server.env next to this file.
 #   https://APP_DOMAIN  → web (Next.js)        https://API_DOMAIN → api (FastAPI)
 # Caddy gets and renews the HTTPS certificates automatically. Only ports 80 and 443 are open to the internet.

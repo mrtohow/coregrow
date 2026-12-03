@@ -31,7 +31,7 @@ export default function SetupPage() {
     <AuthCard subtitle="Welcome — set up your owner account">
       {!ready ? (error ? <ErrorBox error={error} /> : <Loading label="Checking" />) : (
         <form onSubmit={submit} className="space-y-4">
-          <p className="text-xs text-ink-300">This account has full control of Coregrow AI on this computer. Your password is stored only as a secure hash on this computer.</p>
+          <p className="text-xs text-ink-300">This account has full control of CoreGrow on this computer. Your password is stored only as a secure hash on this computer.</p>
           <div><Label>Email</Label><Input type="email" autoComplete="username" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="info@coregrow.co.uk" /></div>
           <div><Label hint="optional">Your name</Label><Input value={f.display_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} /></div>
           <div><Label hint="at least 12 characters">Password</Label><Input type="password" autoComplete="new-password" minLength={12} required value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>

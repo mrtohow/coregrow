@@ -563,7 +563,7 @@ def colour_chain(g, profile: str, work_dir: str, lut_paths: Dict[str, str],
     """Source -> graded picture for one clip, used by the export and by the exact frame preview.
 
     A LUT declares the input it expects. If it expects the clip's log profile (a camera LUT such as
-    S-Log3 -> Rec.709), it *replaces* Coregrow's built-in log transform instead of being stacked on top of it.
+    S-Log3 -> Rec.709), it *replaces* CoreGrow's built-in log transform instead of being stacked on top of it.
     Otherwise (a creative look made for Rec.709) it is applied after the transform."""
     lut_inputs = lut_inputs or {}
     lut = lut_paths.get(g.lut_id) if g.lut_id else None
@@ -624,7 +624,7 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
         v = next(c for t in visual_tracks(doc) for c in t.clips)
         args += ["-i", media_paths[v.media_id], "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
                  "-map_metadata", "0", "-movflags", "+faststart",
-                 "-metadata", f"comment=Coregrow render: {plan['label']} (stream copy, no recompression)",
+                 "-metadata", f"comment=CoreGrow render: {plan['label']} (stream copy, no recompression)",
                  "-progress", "pipe:1", out_path]
         return args
 
@@ -887,8 +887,8 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
         args += ["-c:a", "pcm_s24le"]
     else:
         args += ["-c:a", "aac", "-b:a", f"{e.audio_bitrate_kbps}k", "-ar", "48000"]
-    title = doc.project.get("name", "Coregrow")
-    args += ["-metadata", f"title={title}", "-metadata", f"comment=Coregrow render: {plan['label']}"]
+    title = doc.project.get("name", "CoreGrow")
+    args += ["-metadata", f"title={title}", "-metadata", f"comment=CoreGrow render: {plan['label']}"]
     if not out_path.endswith(".mov"):
         args += ["-movflags", "+faststart"]
     args += ["-progress", "pipe:1", "-nostats", out_path]

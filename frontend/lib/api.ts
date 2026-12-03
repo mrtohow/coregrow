@@ -61,7 +61,7 @@ export function useApi<T = any>(path: string | null, opts: { poll?: number | ((d
       setError(null);
       return d;
     } catch (e: any) {
-      setError(e instanceof ApiError ? e : new ApiError(0, "Cannot reach the Coregrow server. Is the backend running?"));
+      setError(e instanceof ApiError ? e : new ApiError(0, "Cannot reach the CoreGrow server. Is the backend running?"));
     } finally {
       setLoading(false);
     }

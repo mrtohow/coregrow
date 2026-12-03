@@ -1,4 +1,4 @@
-# Builds the Coregrow AI desktop app for macOS (Intel + Apple Silicon) and Windows from this one codebase.
+# Builds the CoreGrow desktop app for macOS (Intel + Apple Silicon) and Windows from this one codebase.
 # Each platform also runs the backend tests and a smoke test of the bundled server before packaging.
 # Installers appear under the run's "Artifacts". Pushing a tag like v1.0.1 also attaches them to a GitHub Release.
 name: Desktop app
@@ -105,7 +105,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Coregrow-AI-${{ runner.os }}-${{ matrix.arch }}
+          name: CoreGrow-${{ runner.os }}-${{ matrix.arch }}
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.exe

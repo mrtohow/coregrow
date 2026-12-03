@@ -1,6 +1,6 @@
 """Local hardware: detection, live monitoring and verified hardware acceleration.
 
-This module runs inside the processing agent, i.e. the Coregrow API/worker process on the machine
+This module runs inside the processing agent, i.e. the CoreGrow API/worker process on the machine
 that does the work. When PROCESSING_LOCATION=local that is the owner's own computer, so the browser
 UI gets real local GPU/CPU/RAM figures through it (a web page alone cannot read local hardware).
 

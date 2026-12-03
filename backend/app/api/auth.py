@@ -28,7 +28,7 @@ from app.services import email as mail
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-FORGOT_REPLY = {"ok": True, "message": "If that email belongs to a Coregrow AI account, a reset link is on its way. "
+FORGOT_REPLY = {"ok": True, "message": "If that email belongs to a CoreGrow account, a reset link is on its way. "
                                        "Check your inbox (and spam folder). The link expires soon and works once."}
 
 
@@ -119,7 +119,7 @@ def setup_owner(body: SetupIn, request: Request, response: Response, db: Session
     user = User(email=email_addr, password_hash=hash_password(body.password), role="owner")
     db.add(user)
     db.flush()
-    db.add(Profile(user_id=user.id, display_name=body.display_name or email_addr.split("@")[0], company="Coregrow",
+    db.add(Profile(user_id=user.id, display_name=body.display_name or email_addr.split("@")[0], company="CoreGrow",
                    industry="Digital growth & content for SMEs"))
     user.last_login_at = utcnow()
     sess = _start_session(db, request, response, user)

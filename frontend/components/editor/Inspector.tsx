@@ -189,7 +189,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
             </Select>
             {profile === "unknown" && <p className="text-[11px] text-amber-300">Profile unknown: no log transform will be applied. Confirm it in the media panel.</p>}
             <p className="text-[11px] text-ink-400">Colour wheels (lift, gamma, gain, offset) and scopes are on the <b>Color</b> page (⇧6).</p>
-            {profile.startsWith("slog3") && <p className="text-[11px] text-ink-400">S-Log3 → Rec.709 via Coregrow’s colour-managed transform. Exposure and white balance are applied in scene-linear light.</p>}
+            {profile.startsWith("slog3") && <p className="text-[11px] text-ink-400">S-Log3 → Rec.709 via CoreGrow’s colour-managed transform. Exposure and white balance are applied in scene-linear light.</p>}
             <Slider label="Exposure" value={g.exposure} min={-3} max={3} step={0.05} onChange={(v) => setG("exposure", v)} unit=" st" />
             <Slider label="Temperature" value={g.temperature} min={-100} max={100} onChange={(v) => setG("temperature", v)} />
             <Slider label="Tint" value={g.tint} min={-100} max={100} onChange={(v) => setG("tint", v)} />

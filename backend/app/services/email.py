@@ -131,7 +131,7 @@ def _wrap(title: str, body_html: str) -> str:
     return f"""<!doctype html><html><body style="margin:0;background:#0b0f17;font-family:Inter,Segoe UI,Arial,sans-serif">
 <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
 <table width="520" cellpadding="0" cellspacing="0" style="background:#111827;border-radius:12px;padding:32px;color:#e5e7eb">
-<tr><td style="font-size:18px;font-weight:600;color:#ffffff;padding-bottom:4px">Coregrow AI</td></tr>
+<tr><td style="font-size:18px;font-weight:600;color:#ffffff;padding-bottom:4px">CoreGrow</td></tr>
 <tr><td style="font-size:13px;color:#1688ff;padding-bottom:24px">{title}</td></tr>
 <tr><td style="font-size:14px;line-height:1.6">{body_html}</td></tr>
 <tr><td style="font-size:12px;color:#6b7280;padding-top:24px">We Listen. We Seek the Solution. We Share the Success.</td></tr>
@@ -145,36 +145,36 @@ def _button(url: str, label: str) -> str:
 
 
 def password_reset(to: str, url: str, minutes: int, ip: Optional[str]) -> Dict[str, str]:
-    text = (f"Someone (hopefully you) asked to reset the password for your Coregrow AI account.\n\n"
+    text = (f"Someone (hopefully you) asked to reset the password for your CoreGrow account.\n\n"
             f"Reset your password: {url}\n\nThis link works once and expires in {minutes} minutes.\n"
             f"Requested from IP {ip or 'unknown'}. If you did not ask for this, ignore this email; "
             f"your password has not changed.")
-    html = _wrap("Reset your password", f"<p>Someone (hopefully you) asked to reset the password for your Coregrow AI account.</p>"
+    html = _wrap("Reset your password", f"<p>Someone (hopefully you) asked to reset the password for your CoreGrow account.</p>"
                  + _button(url, "Choose a new password")
                  + f"<p>This link works once and expires in <b>{minutes} minutes</b>.</p>"
                  f"<p style='color:#9ca3af'>Requested from IP {ip or 'unknown'}. If this wasn't you, ignore this email — "
                  f"your password has not changed.</p>")
-    return {"subject": "Reset your Coregrow AI password", "text": text, "html": html}
+    return {"subject": "Reset your CoreGrow password", "text": text, "html": html}
 
 
 def password_changed(to: str, when: str, ip: Optional[str], how: str) -> Dict[str, str]:
-    text = (f"The password for your Coregrow AI account was changed ({how}) at {when} from IP {ip or 'unknown'}.\n"
+    text = (f"The password for your CoreGrow account was changed ({how}) at {when} from IP {ip or 'unknown'}.\n"
             f"All other sessions have been signed out.\n\nIf this wasn't you, reset your password immediately "
             f"and check the audit log in Settings.")
-    html = _wrap("Your password was changed", f"<p>The password for your Coregrow AI account was changed ({how}) at "
+    html = _wrap("Your password was changed", f"<p>The password for your CoreGrow account was changed ({how}) at "
                  f"<b>{when}</b> from IP {ip or 'unknown'}.</p><p>All other sessions have been signed out.</p>"
                  f"<p>If this wasn't you, reset your password immediately and check the audit log in Settings.</p>")
-    return {"subject": "Your Coregrow AI password was changed", "text": text, "html": html}
+    return {"subject": "Your CoreGrow password was changed", "text": text, "html": html}
 
 
 def verify_email(to: str, url: str, hours: int) -> Dict[str, str]:
-    text = f"Confirm that {to} is the email address for your Coregrow AI account:\n\n{url}\n\nThe link expires in {hours} hours."
-    html = _wrap("Confirm your email address", f"<p>Confirm that <b>{to}</b> is the email address for your Coregrow AI account.</p>"
+    text = f"Confirm that {to} is the email address for your CoreGrow account:\n\n{url}\n\nThe link expires in {hours} hours."
+    html = _wrap("Confirm your email address", f"<p>Confirm that <b>{to}</b> is the email address for your CoreGrow account.</p>"
                  + _button(url, "Confirm email address") + f"<p>The link expires in {hours} hours.</p>")
-    return {"subject": "Confirm your Coregrow AI email address", "text": text, "html": html}
+    return {"subject": "Confirm your CoreGrow email address", "text": text, "html": html}
 
 
 def test_message(to: str) -> Dict[str, str]:
-    text = "This is a test message from Coregrow AI. Email delivery is working."
-    return {"subject": "Coregrow AI test email", "text": text,
-            "html": _wrap("Test email", "<p>Email delivery from Coregrow AI is working.</p>")}
+    text = "This is a test message from CoreGrow. Email delivery is working."
+    return {"subject": "CoreGrow test email", "text": text,
+            "html": _wrap("Test email", "<p>Email delivery from CoreGrow is working.</p>")}

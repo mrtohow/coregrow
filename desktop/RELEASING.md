@@ -1,4 +1,4 @@
-# Releasing Coregrow AI (desktop)
+# Releasing CoreGrow (desktop)
 
 ## How updates reach people
 
@@ -7,11 +7,11 @@
 2. GitHub Actions (`.github/workflows/desktop.yml`) builds **macOS Intel**, **macOS Apple chip** and **Windows**,
    runs the tests and a smoke test on each, and attaches every installer plus a `.sha256` checksum to the release.
 3. The installed app checks the latest release 15 seconds after it starts and every 6 hours
-   (**Coregrow AI → Check for Updates…** checks straight away). When a newer version has the installer for that
+   (**CoreGrow → Check for Updates…** checks straight away). When a newer version has the installer for that
    computer, it downloads it in the background, checks the SHA-256, and asks **Restart now / Later**.
    *Later* installs it the next time the app quits. Turn automatic checks off in the same menu.
 
-The swap itself: macOS: a small script waits for the app to quit, copies the new `Coregrow AI.app` out of the
+The swap itself: macOS: a small script waits for the app to quit, copies the new `CoreGrow.app` out of the
 disk image over the old one, and reopens it. Windows: the Setup .exe runs silently, then the app reopens.
 If the app can't replace itself (run from the disk image, or a Mac account without rights to the Applications
 folder), it shows the downloaded installer instead.

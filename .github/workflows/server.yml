@@ -42,7 +42,7 @@ jobs:
           GPU_ENCODING=false
           HW_DECODING=false
           EMAIL_BACKEND=smtp
-          EMAIL_FROM='Coregrow AI <owner@example.com>'
+          EMAIL_FROM='CoreGrow <owner@example.com>'
           SMTP_HOST='smtp.invalid'
           SMTP_PORT=465
           SMTP_SECURITY=ssl

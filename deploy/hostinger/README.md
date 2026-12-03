@@ -1,11 +1,11 @@
-# Coregrow AI on Hostinger
+# CoreGrow on Hostinger
 
 | What | Where it runs | Address (example) |
 |---|---|---|
 | **Download page** for the Mac and Windows apps | Your **Business web hosting** plan | `https://coregrow.co.uk/download/` |
-| **Coregrow AI online** (the full app in a browser) | A **Hostinger VPS** (separate plan) | `https://app.coregrow.co.uk` + `https://api.coregrow.co.uk` |
+| **CoreGrow online** (the full app in a browser) | A **Hostinger VPS** (separate plan) | `https://app.coregrow.co.uk` + `https://api.coregrow.co.uk` |
 
-Why two places: Coregrow's server needs Python, FFmpeg, PostgreSQL, Redis and background workers. Hostinger only
+Why two places: CoreGrow's server needs Python, FFmpeg, PostgreSQL, Redis and background workers. Hostinger only
 allows those on a VPS. Business web hosting serves websites and simple Node.js apps, which is exactly right for the
 download page.
 
@@ -39,7 +39,7 @@ Windows code-signing certificate.
 
 ---
 
-## B. Coregrow AI online (VPS)
+## B. CoreGrow online (VPS)
 
 ### 1. Get a VPS
 hPanel → **VPS** → buy a plan. Video rendering is heavy and a VPS has no graphics card, so choose

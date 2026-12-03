@@ -845,7 +845,7 @@ function ExchangeCard({ timelineId, report, onImport, onClearReport }: { timelin
       </div>
       <div className="space-y-2">
         <div className="text-sm font-semibold text-ink-100">Send this edit to Premiere Pro or DaVinci Resolve</div>
-        <p className="text-ink-300">The file points at the original videos on this computer, so the other editor opens them directly. Titles, adjustment layers and grades stay in Coregrow.</p>
+        <p className="text-ink-300">The file points at the original videos on this computer, so the other editor opens them directly. Titles, adjustment layers and grades stay in CoreGrow.</p>
         <div className="flex flex-wrap gap-2">
           <a className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 hover:border-brand-400" href={`${API_URL}/timelines/${timelineId}/export?format=xml`}><FileDown className="h-3.5 w-3.5" /> FCP 7 XML (Premiere, Resolve)</a>
           <a className="inline-flex items-center gap-1.5 rounded-lg border border-ink-600 px-3 py-1.5 hover:border-brand-400" href={`${API_URL}/timelines/${timelineId}/export?format=edl`}><FileDown className="h-3.5 w-3.5" /> EDL (one video track)</a>

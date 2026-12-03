@@ -24,7 +24,7 @@ export default function VerifyEmailPage() {
       {state === "working" && <Loading label="Verifying" />}
       {state === "ok" && <p role="status" className="rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-200">{msg}</p>}
       {state === "error" && <><ErrorBox error={msg} /><p className="mt-3 text-xs text-ink-400">Signed in? Send a fresh link from Settings → Account security.</p></>}
-      <Link href="/" className="mt-4 block text-center text-sm text-brand-300 hover:underline">Continue to Coregrow</Link>
+      <Link href="/" className="mt-4 block text-center text-sm text-brand-300 hover:underline">Continue to CoreGrow</Link>
     </AuthCard>
   );
 }

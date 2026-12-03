@@ -1,9 +1,9 @@
 {
   "name": "coregrow-ai-desktop",
-  "productName": "Coregrow AI",
+  "productName": "CoreGrow",
   "version": "1.1.0",
-  "description": "Coregrow AI — private AI digital workforce, running on your own computer.",
-  "author": "Coregrow",
+  "description": "CoreGrow — private AI digital workforce, running on your own computer.",
+  "author": "CoreGrow",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -20,8 +20,8 @@
   },
   "build": {
     "appId": "uk.co.coregrow.ai",
-    "productName": "Coregrow AI",
-    "copyright": "Coregrow",
+    "productName": "CoreGrow",
+    "copyright": "CoreGrow",
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -60,8 +60,8 @@
       "entitlementsInherit": "assets/entitlements.mac.plist"
     },
     "dmg": {
-      "title": "Coregrow AI",
-      "artifactName": "Coregrow-AI-${version}-${arch}.${ext}"
+      "title": "CoreGrow",
+      "artifactName": "CoreGrow-${version}-${arch}.${ext}"
     },
     "win": {
       "target": [
@@ -73,7 +73,7 @@
         }
       ],
       "icon": "assets/icon.ico",
-      "artifactName": "Coregrow-AI-Setup-${version}.${ext}"
+      "artifactName": "CoreGrow-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -81,7 +81,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Coregrow AI",
+      "shortcutName": "CoreGrow",
       "runAfterFinish": true
     }
   }

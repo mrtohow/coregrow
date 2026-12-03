@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    app_name: str = "Coregrow AI"
+    app_name: str = "CoreGrow"
     environment: str = "development"  # development | test | production
     desktop_mode: bool = False  # set by the desktop app: binds to 127.0.0.1 and allows first-run owner setup
     api_prefix: str = "/api/v1"
@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     # Email (password reset, verification, security notices)
     email_backend: str = "console"  # smtp | console (development only: writes to WORK_DIR/outbox) | none
-    email_from: str = "Coregrow AI <info@coregrow.co.uk>"
+    email_from: str = "CoreGrow <info@coregrow.co.uk>"
     smtp_host: Optional[str] = None
     smtp_port: int = 587
     smtp_username: Optional[str] = None

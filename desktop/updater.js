@@ -27,7 +27,7 @@ function canInstallHere() {
   if (!app.isPackaged) return { ok: false, why: "Updates install only in the installed app." };
   if (process.platform === "darwin") {
     const a = core.macAppPath(process.execPath);
-    if (!a) return { ok: false, why: "Coregrow AI is running from the disk image. Drag it to Applications first." };
+    if (!a) return { ok: false, why: "CoreGrow is running from the disk image. Drag it to Applications first." };
     try { fs.accessSync(path.dirname(a), fs.constants.W_OK); fs.accessSync(a, fs.constants.W_OK); } catch {
       return { ok: false, why: `This Mac account can't change ${path.dirname(a)}.` };
     }
@@ -49,13 +49,13 @@ async function checkNow({ manual = false } = {}) {
     if (!info) {
       state.status = "idle";
       log(`checked: up to date (${app.getVersion()})`);
-      if (manual) dialog.showMessageBox({ type: "info", message: "You're up to date", detail: `Coregrow AI ${app.getVersion()} is the newest version.` });
+      if (manual) dialog.showMessageBox({ type: "info", message: "You're up to date", detail: `CoreGrow ${app.getVersion()} is the newest version.` });
       return;
     }
     log(`update available: ${info.version}`);
     if (manual) {
       const r = await dialog.showMessageBox({ type: "info", buttons: ["Download and install", "Later"], defaultId: 0, cancelId: 1,
-        message: `Coregrow AI ${info.version} is available`, detail: `You have ${app.getVersion()}.${info.notes ? `\n\n${info.notes.slice(0, 800)}` : ""}` });
+        message: `CoreGrow ${info.version} is available`, detail: `You have ${app.getVersion()}.${info.notes ? `\n\n${info.notes.slice(0, 800)}` : ""}` });
       if (r.response !== 0) { state.status = "idle"; return; }
     }
     state = { ...state, status: "downloading", info };
@@ -64,7 +64,7 @@ async function checkNow({ manual = false } = {}) {
     state = { ...state, status: "ready", file };
     log(`downloaded and verified ${info.name}`);
     onQuitInstall = true;
-    if (Notification.isSupported()) new Notification({ title: "Coregrow AI update ready", body: `Version ${info.version} installs when you restart the app.` }).show();
+    if (Notification.isSupported()) new Notification({ title: "CoreGrow update ready", body: `Version ${info.version} installs when you restart the app.` }).show();
     offerRestart();
   } catch (e) {
     progress(-1);
@@ -79,13 +79,13 @@ async function offerRestart() {
   const v = state.info.version;
   if (!where.ok) {
     const r = await dialog.showMessageBox({ type: "info", buttons: ["Show the installer", "Later"], defaultId: 0, cancelId: 1,
-      message: `Coregrow AI ${v} is downloaded`, detail: `${where.why}\nOpen the installer and drag Coregrow AI to Applications to update.` });
+      message: `CoreGrow ${v} is downloaded`, detail: `${where.why}\nOpen the installer and drag CoreGrow to Applications to update.` });
     onQuitInstall = false;
     if (r.response === 0) require("electron").shell.showItemInFolder(state.file);
     return;
   }
   const r = await dialog.showMessageBox({ type: "info", buttons: ["Restart now", "Later"], defaultId: 0, cancelId: 1,
-    message: `Coregrow AI ${v} is ready to install`,
+    message: `CoreGrow ${v} is ready to install`,
     detail: "Restarting takes about a minute. Save your work first. If you choose Later, it installs the next time you quit." });
   if (r.response === 0) { install(true); app.quit(); }
 }
@@ -102,9 +102,7 @@ function install(reopen) {
     fs.writeFileSync(script, core.macInstallScript(), { mode: 0o755 });
     spawn("/bin/bash", [script, String(process.pid), state.file, where.app, reopen ? "1" : "0"], { detached: true, stdio: ["ignore", out, out] }).unref();
   } else if (process.platform === "win32") {
-    const ps = `Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue; ` +
-      `Start-Process -FilePath '${state.file.replace(/'/g, "''")}' -ArgumentList '/S' -Wait; ` +
-      (reopen ? `Start-Process -FilePath '${process.execPath.replace(/'/g, "''")}'` : "");
+    const ps = core.winInstallCommand(process.pid, state.file, process.execPath, reopen);
     spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], { detached: true, stdio: ["ignore", out, out], windowsHide: true }).unref();
   }
   log(`installing ${state.info.version} (reopen: ${reopen})`);

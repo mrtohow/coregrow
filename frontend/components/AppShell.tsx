@@ -216,7 +216,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [isLogin, router]);
 
   if (isLogin) return <>{children}</>;
-  if (!me) return <div className="flex h-screen items-center justify-center"><Loading label="Starting Coregrow" /></div>;
+  if (!me) return <div className="flex h-screen items-center justify-center"><Loading label="Starting CoreGrow" /></div>;
 
   const fullBleed = /^\/video\/[^/]+/.test(path);
   // the main menu runs across the top of every page
@@ -240,10 +240,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="flex min-w-0 items-center gap-2">
               <Link href="/" className="flex shrink-0 items-center gap-2 pr-1" title="Dashboard">
                 <Logo className="h-6 w-6" />
-                <span className="text-sm font-semibold tracking-tight">Coregrow <span className="text-brand-400">AI</span></span>
+                <span className="text-sm font-semibold tracking-tight">Core<span className="text-brand-400">Grow</span></span>
               </Link>
               <HistoryNav />
-              <span className="hidden truncate text-xs text-ink-300 sm:inline">{me.profile?.company || "Coregrow"} · <span className="capitalize">{me.user.role}</span></span>
+              <span className="hidden truncate text-xs text-ink-300 sm:inline">{me.profile?.company || "CoreGrow"} · <span className="capitalize">{me.user.role}</span></span>
             </div>
             <div className="flex items-center gap-1">
               <ThemeToggle />

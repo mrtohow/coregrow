@@ -1,6 +1,6 @@
-# Coregrow AI
+# CoreGrow
 
-A private AI digital workforce for Coregrow. It covers research, content strategy, design, a professional video editor with Sony S-Log3 support, an approval-gated publishing pipeline and analytics. Everything runs under one owner's control.
+A private AI digital workforce for CoreGrow. It covers research, content strategy, design, a professional video editor with Sony S-Log3 support, an approval-gated publishing pipeline and analytics. Everything runs under one owner's control.
 
 > *We Listen. We Seek the Solution. We Share the Success.*
 
@@ -11,7 +11,7 @@ A private AI digital workforce for Coregrow. It covers research, content strateg
 | Research Agent | `/research` | Needs `OPENAI_API_KEY` (uses OpenAI web search, with sources) |
 | Content Strategist | `/content` | Needs `OPENAI_API_KEY`. Manual writing works without it |
 | Graphic Design Studio | `/design` | Templates render without AI. AI imagery needs `OPENAI_API_KEY` |
-| **Coregrow Video Editor** | `/video` | Working end to end with FFmpeg (see below) |
+| **CoreGrow Video Editor** | `/video` | Working end to end with FFmpeg (see below) |
 | Content Calendar | `/calendar` | Working |
 | Approval Centre | `/approvals` | Working. Only the owner can approve |
 | Publishing Manager | `/publishing` | YouTube implemented (needs Google OAuth credentials). Other platforms marked *not available yet* |
@@ -85,7 +85,7 @@ All endpoints live under `/api/v1`.
 
 ## Local hardware, timeline and accounts
 
-**Local processing.** A browser cannot access your GPU, so heavy work runs in a *local processing agent*: the Coregrow API/worker on the owner's Mac or Windows PC.
+**Local processing.** A browser cannot access your GPU, so heavy work runs in a *local processing agent*: the CoreGrow API/worker on the owner's Mac or Windows PC.
 - In single-machine mode the API itself is the agent. In distributed mode run `celery -A app.worker worker -Q video_local` on your computer.
 - The agent detects GPUs (vendor, model, VRAM) using `system_profiler`/`ioreg` on macOS, `nvidia-smi` and CIM on Windows, and `lspci` on Linux.
 - Every hardware encoder (NVENC, AMF, Quick Sync, VideoToolbox, VAAPI) and every hardware decoder is checked with a real test encode or decode before it is used. The best one is chosen automatically. If a hardware render fails on particular footage, it is re-rendered in software and the render records why.
@@ -196,4 +196,4 @@ These are rules in code, not guidelines:
 
 ## Licence
 
-Private, owned by Coregrow. Not for redistribution.
+Private, owned by CoreGrow. Not for redistribution.

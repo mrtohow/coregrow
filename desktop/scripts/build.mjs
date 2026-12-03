@@ -50,7 +50,7 @@ function ffmpegDir() {
 
 const npx = IS_WIN ? "npx.cmd" : "npx";
 
-console.log(`==> Coregrow AI desktop build for ${process.platform}-${ARCH}`);
+console.log(`==> CoreGrow desktop build for ${process.platform}-${ARCH}`);
 fs.rmSync(B, { recursive: true, force: true });
 for (const d of ["web", "backend", "ffmpeg"]) fs.mkdirSync(path.join(B, d), { recursive: true });
 

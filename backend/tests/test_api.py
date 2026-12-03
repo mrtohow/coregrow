@@ -109,7 +109,7 @@ def test_video_pipeline_4k_render_and_cgproj(auth, tmp_path):
         {"kind": "text", "clips": [{"start": 0.1, "in_point": 0, "out_point": 1.0, "props": {"text": "We Listen."}}]},
         {"kind": "audio", "clips": [{"media_id": uhd["id"], "start": 0, "in_point": 0, "out_point": 2.0,
                                       "props": {"keyframes": {"volume": [{"t": 0, "v": 0}, {"t": 0.5, "v": 1}]}}}]}]
-    doc["captions"] = [{"start": 0, "end": 1, "text": "Coregrow"}]
+    doc["captions"] = [{"start": 0, "end": 1, "text": "CoreGrow"}]
     saved = auth.put(f"{API}/timelines/{tl['id']}", json={"document": doc, "base_version": doc["timeline"]["version"]})
     assert saved.status_code == 200, saved.text
     # stale version is rejected (no lost edits)
@@ -197,7 +197,7 @@ def _owner_id():
 
 def _connected_youtube():
     db = SessionLocal()
-    a = SocialAccount(owner_id=_owner_id(), platform="youtube", external_id="UC1", account_name="Coregrow",
+    a = SocialAccount(owner_id=_owner_id(), platform="youtube", external_id="UC1", account_name="CoreGrow",
                       status="connected", encrypted_tokens=CredentialVault().encrypt({"access_token": "x"}))
     db.add(a)
     db.commit()
@@ -405,7 +405,7 @@ def test_gamma_and_log_lut_replaces_builtin_transform():
     assert "eq=gamma=1.400" in color.grade_filters({"gamma": 1.4})
     assert not any("gamma" in f for f in color.grade_filters({"gamma": 1.0}))
     g = Grade(lut_id="L", gamma=0.8)
-    # camera LUT made for S-Log3: replaces Coregrow's own log transform (never applied twice)
+    # camera LUT made for S-Log3: replaces CoreGrow's own log transform (never applied twice)
     chain = render.colour_chain(g, "slog3_sgamut3cine", "/tmp", {"L": "/luts/sony.cube"}, {"L": "slog3_sgamut3cine"})
     luts = [f for f in chain if f.startswith("lut3d")]
     assert len(luts) == 1 and "sony.cube" in luts[0] and any("gamma=0.800" in f for f in chain)

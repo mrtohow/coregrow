@@ -24,7 +24,7 @@ export default function VideoProjects() {
 
   return (
     <>
-      <PageHeader title="Coregrow Video Editor" subtitle="Native multi-track editing, Sony S-Log3 colour pipeline, AI auto-edit and genuine 4K export. Projects save as editable .cgproj — never flattened." />
+      <PageHeader title="CoreGrow Video Editor" subtitle="Native multi-track editing, Sony S-Log3 colour pipeline, AI auto-edit and genuine 4K export. Projects save as editable .cgproj — never flattened." />
       <div className="mb-6 grid gap-4 md:grid-cols-[1fr_auto]">
         <Card>
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create(); }}>
