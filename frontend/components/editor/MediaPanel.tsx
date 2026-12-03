@@ -144,7 +144,6 @@ export function MediaPanel({ projectId, media, onAdd, onChanged, uploader }: { p
           {/* @ts-expect-error webkitdirectory is a non-standard attribute that Chromium/Electron support */}
           <input type="file" multiple webkitdirectory="" className="hidden" onChange={(e) => { up.send(Array.from(e.target.files || [])); e.target.value = ""; }} />
         </label>
-        <p className="mt-2 text-[10px] leading-snug text-ink-400">Drop files or folders anywhere in the editor — there is no limit on how many. Three upload at a time; the rest wait in line. Originals are stored untouched and never converted, and large 4K files upload in resumable chunks. Optional, Sony cameras only: add the <code>M01.XML</code> file next to each clip for reliable S-Log3 detection.</p>
         {up.total > 0 && (
           <div className="mt-2 rounded-lg border border-ink-700 bg-ink-850 p-2 text-[11px]">
             <div className="flex items-center justify-between">
