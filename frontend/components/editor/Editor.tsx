@@ -294,7 +294,7 @@ export function Editor({ projectId }: { projectId: string }) {
   const status = saving ? "Saving…" : conflict ? "Conflict" : dirty ? "Unsaved" : savedAt ? `${savedAt.auto ? "Autosaved" : "Saved"} ${savedAt.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "Saved";
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] flex-col">
+    <div className="flex h-full flex-col">
       {/* toolbar */}
       <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-ink-700 bg-ink-900 px-3 py-1.5">
         <Link href="/video" className="rounded p-1.5 hover:bg-ink-700" aria-label="Back to projects"><ArrowLeft className="h-4 w-4" /></Link>

@@ -1,7 +1,7 @@
 "use client";
 import clsx from "clsx";
 import {
-  ArrowLeft, ArrowRight, BarChart3, Bell, BookImage, CalendarDays, CheckCircle2, Clapperboard, Cpu, LayoutDashboard, LogOut, Menu, Palette, PenSquare,
+  ArrowLeft, ArrowRight, BarChart3, Bell, BookImage, CalendarDays, CheckCircle2, Clapperboard, Cpu, LayoutDashboard, LogOut, Palette, PenSquare,
   Search, Send, Settings, Sparkles, X,
 } from "lucide-react";
 import Link from "next/link";
@@ -15,15 +15,15 @@ export const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/command", label: "AI Command", icon: Sparkles },
   { href: "/research", label: "Research", icon: Search },
-  { href: "/content", label: "Content Studio", icon: PenSquare },
-  { href: "/design", label: "Design Studio", icon: Palette },
-  { href: "/video", label: "Video Editor", icon: Clapperboard },
+  { href: "/content", label: "Content Studio", short: "Content", icon: PenSquare },
+  { href: "/design", label: "Design Studio", short: "Design", icon: Palette },
+  { href: "/video", label: "Video Editor", short: "Video", icon: Clapperboard },
   { href: "/hardware", label: "Hardware", icon: Cpu },
-  { href: "/calendar", label: "Content Calendar", icon: CalendarDays },
-  { href: "/approvals", label: "Approval Centre", icon: CheckCircle2 },
+  { href: "/calendar", label: "Content Calendar", short: "Calendar", icon: CalendarDays },
+  { href: "/approvals", label: "Approval Centre", short: "Approvals", icon: CheckCircle2 },
   { href: "/publishing", label: "Publishing", icon: Send },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
-  { href: "/brand", label: "Brand Library", icon: BookImage },
+  { href: "/brand", label: "Brand Library", short: "Brand", icon: BookImage },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -134,7 +134,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
-  const [mobile, setMobile] = useState(false);
   // account pages that work signed out
   const isLogin = ["/login", "/forgot-password", "/reset-password", "/verify-email", "/setup"].some((p) => path.startsWith(p));
 
@@ -145,72 +144,55 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (e?.status === 401) router.replace("/login?next=" + encodeURIComponent(window.location.pathname));
     });
   }, [isLogin, router]);
-  useEffect(() => setMobile(false), [path]);
 
   if (isLogin) return <>{children}</>;
   if (!me) return <div className="flex h-screen items-center justify-center"><Loading label="Starting Coregrow" /></div>;
 
   const fullBleed = /^\/video\/[^/]+/.test(path);
+  // the main menu runs across the top of every page
   const nav = (
-    <nav className="flex flex-1 flex-col gap-0.5 px-3" aria-label="Main">
-      {NAV.map(({ href, label, icon: Icon }) => {
+    <nav className="no-scrollbar flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto px-2" aria-label="Main">
+      {NAV.map(({ href, label, icon: Icon, ...rest }) => {
         const active = href === "/" ? path === "/" : path.startsWith(href);
+        const short = (rest as { short?: string }).short || label;
         return (
-          <Link key={href} href={href} className={clsx(
-            "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
+          <Link key={href} href={href} title={label} aria-current={active ? "page" : undefined} className={clsx(
+            "flex min-w-[64px] flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-[11px] leading-none transition-colors",
             active ? "bg-brand-500/15 text-brand-300" : "text-ink-200 hover:bg-ink-800 hover:text-ink-50")}>
-            <Icon className="h-4 w-4" /> {label}
+            <Icon className="h-4 w-4" /> {short}
           </Link>
         );
       })}
     </nav>
   );
-  const sidebar = (
-    <div className="flex h-full flex-col bg-ink-900">
-      <div className="flex items-center gap-2.5 px-5 py-5">
-        <Logo />
-        <div>
-          <div className="text-[15px] font-semibold tracking-tight">Coregrow <span className="text-brand-400">AI</span></div>
-          <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400">Digital workforce</div>
-        </div>
-      </div>
-      {nav}
-      <div className="border-t border-ink-700 p-4 text-[11px] leading-relaxed text-ink-400">
-        We Listen. We Seek the Solution.<br />We Share the Success.
-      </div>
-    </div>
-  );
 
   return (
     <MeCtx.Provider value={me}>
-      <div className="flex h-screen overflow-hidden">
-        <aside className="hidden w-60 shrink-0 border-r border-ink-700 lg:block">{sidebar}</aside>
-        {mobile && (
-          <div className="fixed inset-0 z-[260] flex lg:hidden">
-            <div className="w-64 border-r border-ink-700">{sidebar}</div>
-            <button aria-label="Close menu" className="flex-1 bg-black/60" onClick={() => setMobile(false)} />
-          </div>
-        )}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="relative z-[250] flex h-14 shrink-0 items-center justify-between gap-3 border-b border-ink-700 bg-ink-900 px-4">
-            <div className="flex items-center gap-2">
-              <button aria-label="Open menu" className="rounded-lg p-2 hover:bg-ink-700 lg:hidden" onClick={() => setMobile(true)}><Menu className="h-5 w-5" /></button>
+      <div className="flex h-screen flex-col overflow-hidden">
+        <header className="relative z-[250] shrink-0 border-b border-ink-700 bg-ink-900">
+          <div className="flex h-11 items-center justify-between gap-3 border-b border-ink-800 px-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <Link href="/" className="flex shrink-0 items-center gap-2 pr-1" title="Dashboard">
+                <Logo className="h-6 w-6" />
+                <span className="text-sm font-semibold tracking-tight">Coregrow <span className="text-brand-400">AI</span></span>
+              </Link>
               <HistoryNav />
-              <span className="text-xs text-ink-300">{me.profile?.company || "Coregrow"} · <span className="capitalize">{me.user.role}</span></span>
+              <span className="hidden truncate text-xs text-ink-300 sm:inline">{me.profile?.company || "Coregrow"} · <span className="capitalize">{me.user.role}</span></span>
             </div>
             <div className="flex items-center gap-1">
               <Notifications />
-              <span className="hidden px-2 text-xs text-ink-300 sm:inline">{me.user.email}</span>
-              <button aria-label="Sign out" className="rounded-lg p-2 text-ink-200 hover:bg-ink-700"
+              <span className="hidden px-2 text-xs text-ink-300 md:inline">{me.user.email}</span>
+              <button aria-label="Sign out" title="Sign out" className="rounded-lg p-2 text-ink-200 hover:bg-ink-700"
                 onClick={async () => { await api("/auth/logout", { method: "POST" }).catch(() => {}); router.push("/login"); }}>
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
-          </header>
-          <main className={clsx("flex-1 overflow-y-auto", !fullBleed && "px-4 py-6 md:px-8")}>
-            {fullBleed ? children : <div className="mx-auto max-w-7xl">{children}</div>}
-          </main>
-        </div>
+          </div>
+          <div className="flex py-1">{nav}</div>
+        </header>
+        <main className={clsx("min-h-0 flex-1 overflow-y-auto", !fullBleed && "px-4 py-6 md:px-8")}>
+          {fullBleed ? children : <div className="mx-auto max-w-7xl">{children}</div>}
+        </main>
       </div>
     </MeCtx.Provider>
   );
