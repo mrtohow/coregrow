@@ -527,6 +527,13 @@ def design_from_spec(body: DesignSpecIn, db: Session = Depends(get_db), user: Us
     return item_out(db, item)
 
 
+@router.get("/designs/fonts")
+def design_fonts(user: User = Depends(current_user)):
+    """Fonts on this computer for designs, by family with their styles (Bold, Italic, Light...)."""
+    from app.services import fonts
+    return fonts.listing()
+
+
 @router.get("/designs/formats")
 def design_formats():
     from app.services.design import FORMATS

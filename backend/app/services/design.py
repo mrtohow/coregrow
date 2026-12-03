@@ -34,8 +34,16 @@ FONT_CANDIDATES = [
 ]
 
 
-def _font(size: int, path: Optional[str] = None, name: Optional[str] = None):
+def _font(size: int, path: Optional[str] = None, name: Optional[str] = None, style: Optional[str] = None):
+    from app.services import fonts
     from app.services.render import FONT_FILES  # the same font list the video editor offers
+    if name:
+        hit = fonts.resolve(name, style)
+        if hit:
+            try:
+                return ImageFont.truetype(hit[0], size, index=hit[1])
+            except OSError:
+                pass
     named = FONT_FILES.get(name or "", []) if name else []
     for p in ([path] if path else []) + named + FONT_CANDIDATES:
         if p and Path(p).exists():
@@ -78,11 +86,70 @@ def _num(layer: Dict[str, Any], k: str, default: float) -> float:
 
 
 # ---------------------------------------------------------------- picture filters for image layers
+def _skin_mask(rgb: Image.Image) -> Image.Image:
+    """Soft mask of skin-coloured areas (YCbCr skin range), feathered so edits blend in."""
+    _, cb, cr = rgb.convert("YCbCr").split()
+    m = ImageChops.multiply(cb.point(lambda v: 255 if 77 <= v <= 127 else 0), cr.point(lambda v: 255 if 133 <= v <= 173 else 0))
+    m = m.filter(ImageFilter.MedianFilter(5))
+    return m.filter(ImageFilter.GaussianBlur(max(2, min(rgb.size) / 120)))
+
+
+def _protect(rgb: Image.Image, r: float, threshold: int = 10, grow: int = 5) -> Image.Image:
+    """Where NOT to soften: strong outlines (eyes, lips, brows, hair, the face edge)."""
+    e = ImageOps.grayscale(rgb).filter(ImageFilter.FIND_EDGES)
+    e = e.point(lambda v, t=threshold: 0 if v < t else min(255, (v - t) * 10)).filter(ImageFilter.MaxFilter(grow))
+    return e.filter(ImageFilter.GaussianBlur(max(1.5, r)))
+
+
+def _soft_skin(rgb: Image.Image, amount: float) -> Image.Image:
+    """Smooth skin while keeping eyes, lips, hair and outlines sharp (edge-aware blend on skin only)."""
+    k = min(amount, 100) / 100
+    r = max(1.0, min(rgb.size) * 0.008 * (0.5 + k))
+    smooth = rgb.filter(ImageFilter.GaussianBlur(r))
+    mask = ImageChops.subtract(_skin_mask(rgb), _protect(rgb, r)).point(lambda v: int(v * (0.35 + 0.6 * k)))
+    out = Image.composite(smooth, rgb, mask)
+    # bring a little natural texture back so it doesn't look plastic
+    return Image.blend(out, rgb, 0.12 * (1 - k))
+
+
+def _retouch_skin(rgb: Image.Image, amount: float) -> Image.Image:
+    """Remove spots and blemishes (small marks darker than the skin around them), even out the tone
+    and add a gentle healthy glow, on skin only. Eyes, brows and outlines are left alone."""
+    k = min(amount, 100) / 100
+    W, H = rgb.size
+    R = max(2.0, min(W, H) / 60)
+    base = rgb.filter(ImageFilter.GaussianBlur(R))  # what the skin around each point looks like
+    darker = ImageChops.subtract(ImageOps.grayscale(base), ImageOps.grayscale(rgb))
+    # keep only SMALL dark marks: remove big dark areas (eyes, brows, hair) with an opening on a small copy
+    q = 4
+    small = darker.resize((max(1, W // q), max(1, H // q)), Image.BILINEAR)
+    big = small.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(7)).resize((W, H), Image.BILINEAR)
+    spots = ImageChops.subtract(darker, big.filter(ImageFilter.GaussianBlur(2)))
+    spots = spots.point(lambda v: 0 if v < 3 else min(255, (v - 3) * 14)).filter(ImageFilter.MaxFilter(3))
+    spots = spots.filter(ImageFilter.GaussianBlur(max(1, R / 6)))
+    skin = _skin_mask(rgb)
+    keep = ImageChops.subtract(skin, big.point(lambda v: min(255, v * 12)).filter(ImageFilter.GaussianBlur(R / 2)))
+    # very high-contrast lines (brows, lashes, hair) are features, not blemishes
+    spot_mask = ImageChops.subtract(ImageChops.multiply(spots, keep), _protect(rgb, R / 4, threshold=60, grow=11))
+    out = Image.composite(base, rgb, spot_mask.point(lambda v: int(v * min(1, 0.4 + k))))
+    # even tone + slight warmth and brightness on skin (not across outlines)
+    tone_mask = ImageChops.subtract(keep, _protect(rgb, R / 4)).point(lambda v: int(v * (0.25 + 0.6 * k)))
+    even = ImageEnhance.Brightness(Image.blend(out, out.filter(ImageFilter.GaussianBlur(R / 3)), 0.35 * k)).enhance(1 + 0.05 * k)
+    even = Image.merge("RGB", [even.getchannel("R").point(lambda v: min(255, int(v * (1 + 0.025 * k)))), even.getchannel("G"), even.getchannel("B")])
+    out = Image.composite(even, out, tone_mask)
+    glow = out.filter(ImageFilter.GaussianBlur(max(2, min(W, H) / 90)))
+    return Image.composite(Image.blend(out, ImageChops.screen(out, glow), 0.1 * k), out, keep)
+
+
 def _filter_image(img: Image.Image, f: Dict[str, Any]) -> Image.Image:
     if not f:
         return img
     alpha = img.getchannel("A")
     rgb = img.convert("RGB")
+    if float(f.get("retouch", 0) or 0) > 0:
+        rgb = _retouch_skin(rgb, float(f["retouch"]))
+    if float(f.get("soft_skin", 0) or 0) > 0:
+        rgb = _soft_skin(rgb, float(f["soft_skin"]))
     if f.get("grayscale"):
         rgb = ImageOps.grayscale(rgb).convert("RGB")
     if f.get("sepia"):
@@ -175,7 +242,7 @@ def _draw_layer(layer: Dict[str, Any], W: int, H: int, images: Dict[str, bytes])
     elif t == "text":
         d = ImageDraw.Draw(sheet)
         size = max(4, int(_num(layer, "size", 72)))
-        font = _font(size, layer.get("font_path"), layer.get("font"))
+        font = _font(size, layer.get("font_path"), layer.get("font"), layer.get("font_style"))
         text = str(layer.get("text", ""))
         if layer.get("case") == "upper":
             text = text.upper()

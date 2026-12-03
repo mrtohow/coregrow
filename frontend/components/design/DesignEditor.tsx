@@ -84,6 +84,60 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   return <div className="space-y-2.5 border-b border-ink-700 p-3"><div className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">{title}</div>{children}</div>;
 }
 
+/** Font family (grouped, each shown in its own face) and its styles: Regular, Bold, Italic, Light... */
+function FontPicker({ fonts, family, style, onChange }: {
+  fonts: { family: string; category: string; styles: string[] }[]; family: string; style: string; onChange: (family: string, style: string | null) => void;
+}) {
+  const [q, setQ] = useState("");
+  const cats = Array.from(new Set(fonts.map((f) => f.category)));
+  const cur = fonts.find((f) => f.family === family);
+  const shown = q ? fonts.filter((f) => f.family.toLowerCase().includes(q.toLowerCase())) : fonts;
+  const face = (st: string) => ({
+    fontFamily: `"${family}", sans-serif`,
+    fontWeight: /black|heavy|extrabold|ultrabold/i.test(st) ? 900 : /bold|demi/i.test(st) ? 700 : /medium/i.test(st) ? 500 : /light|thin/i.test(st) ? 300 : 400,
+    fontStyle: /italic|oblique/i.test(st) ? "italic" : "normal",
+  });
+  return (
+    <div className="space-y-2">
+      <span className="text-[11px] text-ink-400">Font ({fonts.length} on this computer)</span>
+      <Input className="h-8 text-xs" placeholder="Search fonts…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="max-h-56 overflow-y-auto rounded-lg border border-ink-700">
+        {cats.map((c) => {
+          const list = shown.filter((f) => f.category === c);
+          if (!list.length) return null;
+          return (
+            <div key={c}>
+              <div className="sticky top-0 bg-ink-850 px-2 py-1 text-[10px] uppercase tracking-wider text-ink-400">{c}</div>
+              {list.map((f) => (
+                <button key={f.family} onClick={() => onChange(f.family, null)} title={f.family}
+                  className={clsx("block w-full truncate px-2 py-1 text-left text-[15px]", f.family === family ? "bg-brand-500/15 text-brand-300" : "hover:bg-ink-800")}
+                  style={{ fontFamily: `"${f.family}", sans-serif` }}>{f.family}</button>
+              ))}
+            </div>
+          );
+        })}
+        {!shown.length && <p className="p-2 text-center text-[11px] text-ink-400">No font matches “{q}”.</p>}
+      </div>
+      {cur && cur.styles.length > 1 && (
+        <div className="space-y-1">
+          <span className="text-[11px] text-ink-400">Style</span>
+          <div className="flex flex-wrap gap-1">
+            {cur.styles.map((st) => {
+              // with no style chosen the design uses the font's bold face (or the nearest)
+              const on = style ? style === st : st === (["Bold", "Semibold", "SemiBold", "Demi Bold", "Medium", "Regular"].find((x) => cur.styles.includes(x)) || cur.styles[0]);
+              return (
+                <button key={st} onClick={() => onChange(family, st)} style={face(st)}
+                  className={clsx("rounded-md border px-2 py-1 text-xs", on ? "border-brand-500 bg-brand-500/15 text-brand-300" : "border-ink-700 hover:bg-ink-800")}>{st}</button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <p className="text-[10px] text-ink-400">Install a font on this computer and it appears here under “Your fonts”.</p>
+    </div>
+  );
+}
+
 export function DesignEditor({ item, formats, onClose, onSaved }: {
   item: { id: string | null; title: string; data: { design: Spec } };
   formats: Record<string, { width: number; height: number }>;
@@ -103,6 +157,9 @@ export function DesignEditor({ item, formats, onClose, onSaved }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [dirty, setDirty] = useState(!item.id);
+  // every font on this computer that suits designs, with its styles (Bold, Italic, Light...)
+  const [fontList, setFontList] = useState<{ family: string; category: string; styles: string[] }[]>([]);
+  useEffect(() => { api("/designs/fonts").then(setFontList).catch(() => setFontList(FONTS.map((f) => ({ family: f, category: "Fonts", styles: [] })))); }, []);
   const imgRef = useRef<HTMLImageElement>(null);
   const idRef = useRef<string | null>(item.id);  // a new design gets its id on first save
   const W = spec.width, H = spec.height;
@@ -378,11 +435,8 @@ export function DesignEditor({ item, formats, onClose, onSaved }: {
                 <>
                   <Group title="Text">
                     <Textarea value={layer.text || ""} onChange={(e) => setL({ text: e.target.value })} className="min-h-[70px]" />
-                    <Field label="Font">
-                      <Select value={layer.font || "Inter"} style={{ fontFamily: `"${layer.font || "Inter"}", sans-serif` }} onChange={(e) => setL({ font: e.target.value })}>
-                        {FONTS.map((x) => <option key={x} value={x}>{x}</option>)}
-                      </Select>
-                    </Field>
+                    <FontPicker fonts={fontList} family={layer.font || "Inter"} style={layer.font_style || ""}
+                      onChange={(font, font_style) => setL({ font, font_style })} />
                     <Slider label="Size" value={layer.size || 72} min={8} max={Math.round(Math.min(W, H) * 0.4)} reset={72} onChange={(v) => setL({ size: v })} />
                     <ColorField label="Colour" value={layer.color} onChange={(v) => setL({ color: v })} alpha />
                     <div className="grid grid-cols-3 gap-1">
@@ -460,6 +514,16 @@ export function DesignEditor({ item, formats, onClose, onSaved }: {
                     <Slider label="Rounded corners" value={layer.radius || 0} min={0} max={400} reset={0} unit="px" onChange={(v) => setL({ radius: v })} />
                     <Toggle label="Circle crop" on={layer.shape === "circle"} onChange={(v) => setL({ shape: v ? "circle" : null })} />
                     <Toggle label="Flip horizontally" on={!!layer.flip} onChange={(v) => setL({ flip: v })} />
+                  </Group>
+                  <Group title="Skin & portrait">
+                    <Slider label="Soft skin" value={f.soft_skin || 0} min={0} max={100} onChange={(v) => setF({ soft_skin: v })} />
+                    <Slider label="Skin retouch (spots & blemishes)" value={f.retouch || 0} min={0} max={100} onChange={(v) => setF({ retouch: v })} />
+                    <div className="grid grid-cols-3 gap-1">
+                      {[["Natural", 25, 30], ["Smooth", 50, 55], ["Glamour", 80, 80]].map(([n, soft, ret]) => (
+                        <Button key={n as string} size="sm" variant="secondary" onClick={() => setF({ soft_skin: soft, retouch: ret })}>{n}</Button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-ink-400">Works on skin tones only; eyes, brows, lips and hair stay sharp. Strong settings on big pictures take a moment to update.</p>
                   </Group>
                   <Group title="Picture effects">
                     <Slider label="Brightness" value={f.brightness || 0} min={-100} max={100} onChange={(v) => setF({ brightness: v })} />

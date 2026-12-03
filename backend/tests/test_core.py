@@ -218,3 +218,38 @@ def test_title_font_choice_falls_back_safely(tmp_path):
         assert arg.startswith("fontfile=") or arg == "font='Sans'"
         if any(Path(f).exists() for f in files):
             assert Path(next(f for f in files if Path(f).exists())).name.replace(":", "\\:") in arg
+
+
+def test_design_skin_retouch_and_font_styles():
+    """Soft skin / retouch smooth skin-tone areas only; fonts resolve by family and style."""
+    import io
+    import random
+    from PIL import Image, ImageDraw, ImageFilter, ImageStat
+    from app.services import design, fonts
+
+    random.seed(3)
+    img = Image.new("RGB", (800, 600), (40, 60, 110))
+    d = ImageDraw.Draw(img)
+    d.ellipse([200, 100, 600, 550], fill=(224, 172, 140))
+    for _ in range(200):
+        x, y = random.randint(260, 540), random.randint(160, 500)
+        d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=(200, 140, 115))
+    img = img.filter(ImageFilter.GaussianBlur(0.6))
+    skin, bg = (330, 330, 470, 470), (10, 10, 150, 80)
+    sd = lambda im, b: sum(ImageStat.Stat(im.crop(b)).stddev)
+    out = design._soft_skin(design._retouch_skin(img, 80), 60)
+    assert sd(out, skin) < sd(img, skin) * 0.6          # blemishes reduced
+    assert sd(out, bg) == sd(img, bg) == 0              # background untouched
+    # through the renderer, as an image layer effect
+    buf = io.BytesIO(); img.save(buf, "PNG")
+    spec = {"width": 800, "height": 600, "layers": [{"type": "image", "ref": "p", "x": 0, "y": 0, "w": 800, "h": 600,
+                                                    "filters": {"soft_skin": 50, "retouch": 50}},
+                                                   {"type": "text", "text": "Hi", "x": 10, "y": 10, "size": 40,
+                                                    "font": "No Such Font", "font_style": "Italic"}]}
+    assert design.render(spec, {"p": buf.getvalue()})[:4] == b"\x89PNG"
+    # fonts: listing shape, and resolve falls back sensibly
+    for f in fonts.listing():
+        assert f["family"] and f["category"] and f["styles"]
+        path, idx = fonts.resolve(f["family"], "Definitely Not A Style")
+        assert path and idx >= 0
+    assert fonts.resolve("No Such Font") is None
