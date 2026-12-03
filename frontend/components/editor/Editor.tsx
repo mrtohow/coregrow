@@ -1,6 +1,6 @@
 "use client";
 import {
-  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, FileText, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, AudioWaveform, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, FileText, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, AudioWaveform, ChevronsRight, ArrowLeftRight, Columns2, Gauge, MoveHorizontal, Hand, Search, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -24,7 +24,7 @@ import { EffectsPanel } from "./EffectsPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
 import { LiveTimecode, Preview } from "./Preview";
-import { Gap, Timeline } from "./Timeline";
+import { Gap, Timeline, Tool } from "./Timeline";
 import { SyncDialog } from "./SyncDialog";
 
 const HISTORY = 200;
@@ -83,7 +83,7 @@ export function Editor({ projectId }: { projectId: string }) {
   }
   const fitZoom = () => { if (doc && tlRef.current) setZoom(Math.min(400, Math.max(4, (tlRef.current.clientWidth - 176 - 24) / Math.max(1, docDuration(doc))))); };
   const [snapOn, setSnapOn] = useState(true);
-  const [tool, setTool] = useState<"select" | "razor">("select");
+  const [tool, setTool] = useState<Tool>("select");
   const [showKeys, setShowKeys] = useState(false);
   const [audioMode, setAudioModeState] = useState<AudioMode>("linked");
   const [clipboard, setClipboard] = useState<ClipboardItem[]>([]);
@@ -344,9 +344,12 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (mod && k === "k" && doc) { e.preventDefault(); cutAtPlayhead(e.shiftKey); }
       else if (mod) return;
       else if (e.key === " ") { e.preventDefault(); setPlaying((p) => !p); }
-      else if (k === "v") { setTool("select"); }
-      else if (k === "c") { setTool("razor"); setToast("Razor: click a clip to cut it (V for selection)"); }
-      else if (k === "s" || k === "n") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
+      else if (!e.shiftKey && !e.altKey && TOOLS.some((x) => x.key === k)) {
+        const t = TOOLS.find((x) => x.key === k)!;
+        setTool(t.id);
+        if (t.id !== "select") setToast(`${t.name}: ${t.hint} (V for selection)`);
+      }
+      else if (k === "s") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
       else if (k === "t" && doc) change(addText(doc, liveNow()));
       else if (k === "m" && doc && !e.shiftKey) { change(addMarker(doc, liveNow())); setToast("Marker added. Double-click it on the ruler to name it"); }
       else if (k === "m" && doc && e.shiftKey) {
@@ -621,7 +624,7 @@ export function Editor({ projectId }: { projectId: string }) {
               onSelectTrack={(id) => { setSelectedTrack(id); selectOne(null); }}
               onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid, nt) => placeMedia(id, at, tid, nt)}
               onDropFiles={(dt, at, tid, nt) => { setFileOver(false); dropFiles(dt, at, tid, nt); }}
-              gap={gap} onSelectGap={setGap} />
+              gap={gap} onSelectGap={setGap} onZoomTo={setZoom} />
             </div>
           </div>
           <div className="col-span-full border-t border-ink-700 p-3 text-xs text-ink-300 lg:hidden">The full editor needs a wider screen. On tablet/mobile you can preview, play and export; use a desktop for detailed editing.</div>
@@ -799,8 +802,21 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
 }
 
 
+/** Editing tools and their keys (the same as Premiere Pro). */
+const TOOLS: { id: Tool; key: string; name: string; hint: string; icon: typeof Scissors }[] = [
+  { id: "select", key: "v", name: "Selection tool", hint: "move, trim and select clips", icon: MousePointer2 },
+  { id: "forward", key: "a", name: "Track Select Forward", hint: "click to select every clip from there on (⇧ for one track)", icon: ChevronsRight },
+  { id: "ripple", key: "b", name: "Ripple Edit", hint: "drag a clip edge: everything after it moves up, no gaps", icon: ArrowLeftRight },
+  { id: "roll", key: "n", name: "Rolling Edit", hint: "drag the cut between two clips: one gets longer, the other shorter", icon: Columns2 },
+  { id: "rate", key: "r", name: "Rate Stretch", hint: "drag a clip edge to speed it up or slow it down to fit", icon: Gauge },
+  { id: "razor", key: "c", name: "Razor", hint: "click a clip to cut it", icon: Scissors },
+  { id: "slip", key: "y", name: "Slip", hint: "drag a clip to show an earlier or later part of it, same place and length", icon: MoveHorizontal },
+  { id: "hand", key: "h", name: "Hand", hint: "drag to scroll the timeline", icon: Hand },
+  { id: "zoom", key: "z", name: "Zoom", hint: "click to zoom in, ⌥-click to zoom out", icon: Search },
+];
+
 const KEYS: [string, string][] = [
-  ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘A", "Select every clip"], ["⇧-click / ⌘-click", "Add or remove a clip from the selection"], ["Drag on empty track space", "Draw a box to select clips"], ["Drag the ruler or red playhead", "Scrub (hold ⇧ to snap)"], ["Esc", "Clear the selection"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
+  ...TOOLS.map((t) => [t.key.toUpperCase(), `${t.name}: ${t.hint}`] as [string, string]), ["⌘A", "Select every clip"], ["⇧-click / ⌘-click", "Add or remove a clip from the selection"], ["Drag on empty track space", "Draw a box to select clips"], ["Drag the ruler or red playhead", "Scrub (hold ⇧ to snap)"], ["Esc", "Clear the selection"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
   ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["Click empty space between clips, then ⌫", "Close that gap"], ["S", "Snapping on/off"],
   ["T", "Add title"], ["M", "Add marker at playhead"], ["⇧M", "Jump to next marker"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
   ["= / -", "Zoom in / out"], ["\\", "Fit the sequence in view"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
@@ -808,7 +824,7 @@ const KEYS: [string, string][] = [
 
 /** Premiere-style tool bar right above the tracks. */
 function TimelineTools(p: {
-  tool: "select" | "razor"; setTool: (t: "select" | "razor") => void; selectedLinked: boolean; hasSelection: boolean; snapOn: boolean;
+  tool: Tool; setTool: (t: Tool) => void; selectedLinked: boolean; hasSelection: boolean; snapOn: boolean;
   onSnap: () => void; onCut: () => void; onCutAll: () => void; onLink: () => void; onRippleDelete: () => void; onAdjustment: () => void;
   onTitle: () => void; onZoom: (f: number) => void; showKeys: boolean; setShowKeys: (v: boolean) => void;
   zoom: number; setZoom: (z: number) => void; onFit: () => void; rowScale: number; setRowScale: (v: number) => void;
@@ -821,8 +837,9 @@ function TimelineTools(p: {
   const Sep = () => <div className="mx-1 h-4 w-px bg-ink-700" />;
   return (
     <div className="relative flex flex-wrap items-center gap-0.5 border-b border-ink-700 bg-ink-900 px-2 py-1">
-      <B on={p.tool === "select"} title="Selection tool (V)" onClick={() => p.setTool("select")}><MousePointer2 className="h-3.5 w-3.5" /></B>
-      <B on={p.tool === "razor"} title="Razor tool (C): click a clip to cut it" onClick={() => p.setTool("razor")}><Scissors className="h-3.5 w-3.5" /></B>
+      {TOOLS.map((t) => (
+        <B key={t.id} on={p.tool === t.id} title={`${t.name} (${t.key.toUpperCase()}): ${t.hint}`} onClick={() => p.setTool(t.id)}><t.icon className="h-3.5 w-3.5" /></B>
+      ))}
       <Sep />
       <B title="Cut selected clip at playhead (⌘K)" onClick={p.onCut}><SquareSplitHorizontal className="h-3.5 w-3.5" /> Cut</B>
       <B title="Cut all tracks at playhead (⇧⌘K)" onClick={p.onCutAll}><BetweenHorizontalStart className="h-3.5 w-3.5" /> Cut all</B>

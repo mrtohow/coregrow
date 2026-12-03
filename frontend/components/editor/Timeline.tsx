@@ -1,9 +1,9 @@
 "use client";
 import clsx from "clsx";
 import { Eye, EyeOff, Link2, Lock, Unlock, Volume2, VolumeX } from "lucide-react";
-import { DragEvent, PointerEvent as RPointerEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { DragEvent, PointerEvent as RPointerEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { Clip, Doc, dur, end, expandSelection, gapAt, linkedIds, moveClip, moveClips, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
+import { Clip, Doc, dur, end, expandSelection, gapAt, linkedIds, moveClip, moveClips, rateStretch, rippleTrim, rollEdit, selectForward, slipClip, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
 import { tc } from "@/lib/format";
 import { useLivePlayhead } from "@/lib/playclock";
 
@@ -52,17 +52,27 @@ function Waveform({ clip, mediaId, width, height }: { clip: Clip; mediaId: strin
 }
 
 export type Gap = { trackId: string; start: number; end: number };
+/** Editing tools, with Premiere Pro's keys: V select, A track select forward, B ripple, N rolling, R rate stretch,
+ *  Y slip, C razor, H hand, Z zoom. */
+export type Tool = "select" | "forward" | "ripple" | "roll" | "rate" | "slip" | "razor" | "hand" | "zoom";
+const CURSOR: Record<Tool, string> = { select: "cursor-grab active:cursor-grabbing", forward: "cursor-e-resize", ripple: "cursor-pointer", roll: "cursor-pointer",
+  rate: "cursor-pointer", slip: "cursor-ew-resize", razor: "cursor-crosshair", hand: "cursor-grab active:cursor-grabbing", zoom: "cursor-zoom-in" };
+const EDGE_TOOLS: Tool[] = ["select", "ripple", "roll", "rate"];
+const EDGE_TITLE: Record<string, string> = { select: "Drag to trim", ripple: "Ripple edit: trim and move everything after it",
+  roll: "Rolling edit: move the cut between this clip and the next", rate: "Rate stretch: drag to change the speed" };
 type Props = {
   doc: Doc; media: Record<string, any>; zoom: number; playhead: number; playing?: boolean; selected: string | null; selectedTrack: string | null;
   /** every selected clip (box select, ⇧/⌘-click, ⌘A); `selected` is the one shown in Effect Controls */
   selection: string[]; onSelectMany: (ids: string[]) => void;
-  fpsNum: number; snapOn: boolean; tool?: "select" | "razor"; onRazor?: (clipId: string, t: number) => void;
+  fpsNum: number; snapOn: boolean; tool?: Tool; onRazor?: (clipId: string, t: number) => void;
   onChange: (d: Doc, commit?: boolean) => void; onSelect: (id: string | null) => void; onSelectTrack: (id: string | null) => void;
   onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null, newTrack?: boolean) => void;
   /** files dragged in from Finder/Explorer: uploaded, then placed at `at` (on new tracks when `newTrack`) */
   onDropFiles?: (dt: DataTransfer, at: number, trackId: string | null, newTrack: boolean) => void;
   /** the empty space clicked on a track (Delete closes it) */
   gap?: Gap | null; onSelectGap?: (g: Gap | null) => void;
+  /** Zoom tool: the new zoom level */
+  onZoomTo?: (z: number) => void;
   /** track height multiplier (the Track height slider) */
   rowScale?: number;
 };
@@ -71,11 +81,52 @@ type Props = {
 const HKEY = "cg-track-heights";
 const loadHeights = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}"); } catch { return {}; } };
 
-export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, onDropFiles, gap = null, onSelectGap, rowScale = 1 }: Props) {
+export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, onDropFiles, gap = null, onSelectGap, onZoomTo, rowScale = 1 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
-  const drag = useRef<{ id: string; mode: "move" | "in" | "out"; x0: number; base: Doc; start0: number; group?: string[] } | null>(null);
+  const drag = useRef<{ id: string; mode: "move" | "in" | "out" | "slip"; x0: number; base: Doc; start0: number; group?: string[]; tool: Tool } | null>(null);
+  // Hand tool: drag to scroll; Zoom tool: keep the clicked time under the pointer
+  const pan = useRef<{ x0: number; y0: number; l0: number; t0: number } | null>(null);
+  const zoomAnchor = useRef<{ t: number; x: number } | null>(null);
+  useLayoutEffect(() => {
+    const a = zoomAnchor.current, el = ref.current;
+    if (!a || !el) return;
+    zoomAnchor.current = null;
+    el.scrollLeft = Math.max(0, HEAD + a.t * zoom - a.x);
+  }, [zoom]);
+  /** Hand, zoom and track-select-forward work anywhere on the tracks, before anything else sees the click. */
+  function toolDown(e: RPointerEvent) {
+    if (e.button !== 0 || !ref.current) return;
+    const el = ref.current;
+    if ((e.target as HTMLElement).closest("button,input,select,[data-head]")) return;
+    if (tool === "hand") {
+      e.stopPropagation(); e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      pan.current = { x0: e.clientX, y0: e.clientY, l0: el.scrollLeft, t0: el.scrollTop };
+    } else if (tool === "zoom" && onZoomTo) {
+      e.stopPropagation(); e.preventDefault();
+      const r = el.getBoundingClientRect();
+      zoomAnchor.current = { t: timeAt(e.clientX), x: e.clientX - r.left };
+      onZoomTo(Math.min(400, Math.max(4, zoom * (e.altKey ? 1 / 1.5 : 1.5))));
+    } else if (tool === "forward") {
+      const lane = (e.target as HTMLElement).closest("[data-lane]") as HTMLElement | null;
+      if (!lane) return;
+      e.stopPropagation(); e.preventDefault();
+      const clipEl = (e.target as HTMLElement).closest("[data-clip]") as HTMLElement | null;
+      const c = clipEl ? doc.tracks.flatMap((t) => t.clips).find((x) => x.id === clipEl.dataset.clip) : null;
+      const at = c ? c.start : timeAt(e.clientX);
+      onSelectGap?.(null);
+      const ids = selectForward(doc, at, e.shiftKey ? lane.dataset.lane : null);
+      onSelectMany(ids);
+      // and drag them all straight away, like Premiere
+      const lead = c && ids.includes(c.id) ? c : doc.tracks.flatMap((t) => t.clips).filter((x) => ids.includes(x.id)).sort((x, y) => x.start - y.start)[0];
+      if (lead) {
+        el.setPointerCapture(e.pointerId);
+        drag.current = { id: lead.id, mode: "move", x0: e.clientX, base: doc, start0: lead.start, group: ids, tool };
+      }
+    }
+  }
   // dragging the playhead (ruler or the red line) and drawing a selection box on empty track space
   const scrub = useRef(false);
   const box = useRef<{ x0: number; y0: number; add: string[]; moved: boolean; trackId?: string } | null>(null);
@@ -173,8 +224,9 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
   };
   const snapT = (t: number, ignore?: string | string[]) => (snapOn ? snap(doc, t, 8 / zoom, ignore, [playhead]) : t);
 
-  function onPointerDown(e: RPointerEvent, id: string, mode: "move" | "in" | "out", start0: number) {
+  function onPointerDown(e: RPointerEvent, id: string, mode: "move" | "in" | "out" | "slip", start0: number) {
     e.stopPropagation();
+    if (mode === "move" && (tool === "ripple" || tool === "roll" || tool === "rate")) { onSelect(id); return; }  // these tools work on the edges
     if (mode === "move" && (e.shiftKey || e.metaKey || e.ctrlKey)) {  // add to / remove from the selection
       const ids = linkedIds(doc, id);
       onSelectMany(selection.includes(id) ? selection.filter((x) => !ids.includes(x)) : [...selection, id]);
@@ -183,10 +235,15 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     const group = mode === "move" && selection.length > 1 && selection.includes(id) ? selection : undefined;
     if (group) onSelectMany(group); else onSelect(id);
-    drag.current = { id, mode, x0: e.clientX, base: doc, start0, group };
+    drag.current = { id, mode, x0: e.clientX, base: doc, start0, group: mode === "slip" ? undefined : group, tool };
   }
   function onPointerMove(e: RPointerEvent) {
     if (moveResize(e)) return;
+    if (pan.current && ref.current) {
+      ref.current.scrollLeft = pan.current.l0 - (e.clientX - pan.current.x0);
+      ref.current.scrollTop = pan.current.t0 - (e.clientY - pan.current.y0);
+      return;
+    }
     if (scrub.current) { onSeek(snapScrub(timeAt(e.clientX), e.shiftKey)); return; }
     if (moveBox(e)) return;
     const d = drag.current;
@@ -206,12 +263,19 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
       onChange(moveClip(d.base, d.id, s, el?.dataset.lane), false);
     } else {
       const f = d.base.tracks.flatMap((t) => t.clips).find((c) => c.id === d.id)!;
-      const m = f.media_id ? media[f.media_id] : null;
-      onChange(trimClip(d.base, d.id, d.mode, dt, m?.kind === "image" || f.props.freeze ? null : m?.duration_s), false);
+      const maxOf = (mid: string | null) => { const m = mid ? media[mid] : null; return m?.kind === "image" ? null : m?.duration_s; };
+      const maxOut = f.props.freeze ? null : maxOf(f.media_id);
+      if (d.mode === "slip") { onChange(slipClip(d.base, d.id, dt, maxOut), false); return; }
+      const edge = d.mode as "in" | "out";
+      if (d.tool === "ripple") onChange(rippleTrim(d.base, d.id, edge, dt, maxOut), false);
+      else if (d.tool === "roll") onChange(rollEdit(d.base, d.id, edge, dt, maxOf), false);
+      else if (d.tool === "rate") onChange(rateStretch(d.base, d.id, edge, dt), false);
+      else onChange(trimClip(d.base, d.id, edge, dt, maxOut), false);
     }
   }
   function onPointerUp(e: RPointerEvent) {
     if (endResize()) return;
+    if (pan.current) { pan.current = null; return; }
     if (scrub.current) { scrub.current = false; return; }
     if (endBox(e)) return;
     if (drag.current) onChange(doc, true);
@@ -247,7 +311,7 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
   const anySolo = (k: "audio" | "visual") => doc.tracks.some((t) => t.solo && (k === "audio" ? t.kind === "audio" : t.kind !== "audio"));
 
   return (
-    <div ref={ref} className="relative h-full select-none overflow-auto bg-ink-950" onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+    <div ref={ref} className="relative h-full select-none overflow-auto bg-ink-950" onPointerDownCapture={toolDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
       onDragOver={(e) => laneDragOver(e, null)} onDrop={(e) => laneDrop(e, null)} onDragLeave={(e) => { if (e.currentTarget === e.target) setDropAt(null); }}>
       <div style={{ width: width + HEAD }} className="relative min-h-full">
         {/* ruler */}
@@ -283,7 +347,7 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
               {/* drag the bottom edge of a track to make it taller or shorter */}
               <div title="Drag to resize this track" onPointerDown={(e) => startResize(e, t)}
                 className="absolute inset-x-0 -bottom-1 z-20 h-2 cursor-row-resize hover:bg-brand-500/40" />
-              <div className={clsx("sticky left-0 z-10 flex shrink-0 flex-col justify-center gap-0.5 border-r border-ink-700 bg-ink-900 px-2 text-[11px]",
+              <div data-head className={clsx("sticky left-0 z-10 flex shrink-0 flex-col justify-center gap-0.5 border-r border-ink-700 bg-ink-900 px-2 text-[11px]",
                 selectedTrack === t.id && "bg-ink-800")} style={{ width: HEAD }} onClick={() => onSelectTrack(t.id)}>
                 <div className="flex items-center gap-1">
                   {renaming === t.id ? (
@@ -334,14 +398,14 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
                   const sp = speedOf(c);
                   return (
                     <div key={c.id} data-lane={t.id} data-clip={c.id}
-                      className={clsx("absolute top-1 bottom-1 overflow-hidden rounded-md border text-[10px] text-white shadow", tool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing", COLOR[t.kind],
+                      className={clsx("absolute top-1 bottom-1 overflow-hidden rounded-md border text-[10px] text-white shadow", CURSOR[tool], COLOR[t.kind],
                         selected === c.id || selection.includes(c.id) ? "ring-2 ring-white" : linkedSel.includes(c.id) && "ring-1 ring-white/60",
                         selection.length > 1 && selection.includes(c.id) && "brightness-125", t.locked && "cursor-not-allowed opacity-70")}
                       style={{ left: c.start * zoom, width: w }}
                       onPointerDown={(e) => {
                         if (t.locked) return;
                         if (tool === "razor" && onRazor) { e.stopPropagation(); onRazor(c.id, snapT(timeAt(e.clientX))); return; }
-                        onPointerDown(e, c.id, "move", c.start);
+                        onPointerDown(e, c.id, tool === "slip" ? "slip" : "move", c.start);
                       }}
                       title={m?.filename || c.props.text || c.props.label || ""}>
                       {VISUAL_KIND(t.kind) && m?.thumbnail_url && (
@@ -356,9 +420,9 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
                         <span className="truncate">{c.props.text || c.props.label || m?.filename || "missing media"}</span>
                       </div>
                       {tr && <div className="pointer-events-none absolute right-0 top-0 h-full bg-gradient-to-r from-transparent to-white/40" style={{ width: tr.duration * zoom }} />}
-                      {!t.locked && tool !== "razor" && <>
-                        <div className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onPointerDown(e, c.id, "in", c.start)} />
-                        <div className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-white/30" onPointerDown={(e) => onPointerDown(e, c.id, "out", c.start)} />
+                      {!t.locked && EDGE_TOOLS.includes(tool) && <>
+                        <div className={clsx("absolute inset-y-0 left-0 cursor-ew-resize hover:bg-white/30", tool === "select" ? "w-2" : "w-3 bg-yellow-300/25")} title={EDGE_TITLE[tool]} onPointerDown={(e) => onPointerDown(e, c.id, "in", c.start)} />
+                        <div className={clsx("absolute inset-y-0 right-0 cursor-ew-resize hover:bg-white/30", tool === "select" ? "w-2" : "w-3 bg-yellow-300/25")} title={EDGE_TITLE[tool]} onPointerDown={(e) => onPointerDown(e, c.id, "out", c.start)} />
                       </>}
                     </div>
                   );

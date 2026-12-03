@@ -581,6 +581,104 @@ export function trimClip(d: Doc, clipId: string, edge: "in" | "out", delta: numb
   return out;
 }
 
+// ---------------------------------------------------------------- editing tools (like Premiere Pro)
+const clean = (t: Track) => {
+  const cs = [...t.clips].sort((a, b) => a.start - b.start);
+  return cs.every((c, i) => c.start >= -1e-6 && (i === 0 || c.start >= end(cs[i - 1]) - 1e-6 - Math.max(0, ...t.transitions
+    .filter((x) => x.from_clip === cs[i - 1].id && x.to_clip === c.id).map((x) => x.duration))));
+};
+/** Apply clip changes only if no track ends up with clips on top of each other or a locked track changes. */
+function commitClips(d: Doc, next: Map<string, Clip>): Doc {
+  const out = { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => next.get(c.id) || c) })) };
+  for (const t of out.tracks) {
+    if (!t.clips.some((c) => next.has(c.id))) continue;
+    if (t.locked || !clean(t)) return d;
+  }
+  return out;
+}
+
+/** Track Select Forward (A): every clip from `at` on, on all unlocked tracks (or only `trackId` and linked clips). */
+export function selectForward(d: Doc, at: number, trackId?: string | null): string[] {
+  const ids = d.tracks.filter((t) => !t.locked && (!trackId || t.id === trackId)).flatMap((t) => t.clips.filter((c) => c.start >= at - 1e-3).map((c) => c.id));
+  return trackId ? [...new Set(ids.flatMap((id) => linkedIds(d, id)))] : ids;
+}
+
+/** Ripple Edit (B): trim an edge and move everything after it on the track (and their linked clips) so no gap opens. */
+export function rippleTrim(d: Doc, clipId: string, edge: "in" | "out", delta: number, maxOut?: number | null): Doc {
+  const f = findClip(d, clipId);
+  if (!f) return d;
+  const one = trimOne(f.clip, edge, delta, maxOut);
+  const change = dur(one) - dur(f.clip);  // + longer, − shorter
+  if (Math.abs(change) < 1e-9) return d;
+  const next = new Map<string, Clip>();
+  const group = linkedIds(d, clipId);
+  for (const id of group) {
+    const p = findClip(d, id)!;
+    const same = p.clip.media_id === f.clip.media_id;
+    const n = trimOne(p.clip, edge, edge === "in" ? -change : change, same ? maxOut : null);
+    if (Math.abs(dur(n) - dur(p.clip) - change) > 1e-6) return d;  // the linked clip can't change by the same amount
+    next.set(id, { ...n, start: p.clip.start });  // the head stays put; the clip gets longer/shorter at its end
+  }
+  const later = new Set<string>();
+  for (const id of group) {
+    const p = findClip(d, id)!;
+    for (const c of p.track.clips) if (!group.includes(c.id) && c.start >= end(p.clip) - 1e-6) linkedIds(d, c.id).forEach((x) => later.add(x));
+  }
+  for (const id of later) if (!group.includes(id)) { const c = findClip(d, id)!.clip; next.set(id, { ...c, start: c.start + change }); }
+  return commitClips(d, next);
+}
+
+/** Rolling Edit (N): move the cut between a clip and the one right next to it; the sequence length stays the same. */
+export function rollEdit(d: Doc, clipId: string, edge: "in" | "out", delta: number, maxOutOf: (mediaId: string | null) => number | null | undefined): Doc {
+  const f = findClip(d, clipId);
+  if (!f) return d;
+  const left = edge === "out" ? f.clip : f.track.clips.find((c) => Math.abs(end(c) - f.clip.start) < 1e-3);
+  const right = edge === "in" ? f.clip : f.track.clips.find((c) => Math.abs(c.start - end(f.clip)) < 1e-3);
+  if (!left || !right) return trimClip(d, clipId, edge, delta, maxOutOf(f.clip.media_id));
+  // how far both sides can go
+  const a = dur(trimOne(left, "out", delta, maxOutOf(left.media_id))) - dur(left);
+  const b = trimOne(right, "in", a, null).start - right.start;
+  if (Math.abs(b) < 1e-9) return d;
+  const next = new Map<string, Clip>();
+  for (const id of linkedIds(d, left.id)) { const c = findClip(d, id)!.clip; next.set(id, trimOne(c, "out", b, maxOutOf(c.media_id))); }
+  for (const id of linkedIds(d, right.id)) { const c = findClip(d, id)!.clip; next.set(id, trimOne(c, "in", b, null)); }
+  return commitClips(d, next);
+}
+
+/** Rate Stretch (R): drag an edge to change the clip's speed so it fills the new length (the other edge stays put). */
+export function rateStretch(d: Doc, clipId: string, edge: "in" | "out", delta: number): Doc {
+  const f = findClip(d, clipId);
+  if (!f || ramped(f.clip) || f.clip.props.freeze) return d;
+  const src = f.clip.out_point - f.clip.in_point;
+  const want = Math.max(0.1, dur(f.clip) + (edge === "out" ? delta : -delta));
+  const speed = Math.round(Math.min(20, Math.max(0.05, src / want)) * 1000) / 1000;
+  const next = new Map<string, Clip>();
+  for (const id of linkedIds(d, clipId)) {
+    const c = findClip(d, id)!.clip;
+    if (ramped(c)) return d;
+    const n = { ...c, props: { ...c.props, speed } };
+    next.set(id, edge === "in" ? { ...n, start: end(c) - dur(n) } : n);
+  }
+  return commitClips(d, next);
+}
+
+/** Slip (Y): show an earlier or later part of the source without moving or resizing the clip. */
+export function slipClip(d: Doc, clipId: string, delta: number, maxOut?: number | null): Doc {
+  const f = findClip(d, clipId);
+  if (!f) return d;
+  let shift = -delta * speedOf(f.clip);  // drag right: earlier frames, like Premiere
+  shift = Math.max(shift, -f.clip.in_point);
+  if (f.clip.media_id && maxOut) shift = Math.min(shift, maxOut - f.clip.out_point);
+  if (Math.abs(shift) < 1e-9) return d;
+  const next = new Map<string, Clip>();
+  for (const id of linkedIds(d, clipId)) {
+    const c = findClip(d, id)!.clip;
+    if (c.in_point + shift < -1e-9) return d;
+    next.set(id, { ...c, in_point: c.in_point + shift, out_point: c.out_point + shift });
+  }
+  return commitClips(d, next);
+}
+
 function splitOne(d: Doc, clipId: string, at: number, link: string | null): Doc {
   const f = findClip(d, clipId);
   if (!f || at <= f.clip.start + 0.05 || at >= end(f.clip) - 0.05 || f.track.locked) return d;

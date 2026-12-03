@@ -90,3 +90,39 @@ test("click an empty space between clips and Delete closes it (linked sound move
   assert.ok(x.error && /no room/.test(x.error));
   assert.equal(x.doc, blocked);
 });
+
+test("editing tools: ripple, rolling, rate stretch, slip, track select forward", async () => {
+  const { rippleTrim, rollEdit, rateStretch, slipClip, selectForward, dur: len } = await import("../lib/cgproj.ts");
+  // V1/A1: a [0-4] then b [4-7], each linked to its own sound; sources are 10 s long
+  let d = addMedia(empty(), vid("a", 4), 0);
+  d = dropMedia(d, vid("b", 3), 4, { trackId: d.tracks[0].id });
+  const v = (x: Doc) => x.tracks[0].clips.map((c) => [c.media_id, +c.start.toFixed(3), +len(c).toFixed(3)]);
+  const a1 = (x: Doc) => x.tracks.find((t) => t.kind === "audio")!.clips.map((c) => [c.media_id, +c.start.toFixed(3), +len(c).toFixed(3)]);
+  const base = d;
+  const A = base.tracks[0].clips[0].id, B = base.tracks[0].clips[1].id;
+  // Ripple: shorten a by 1 s at its end → b moves up, sound too
+  let r = rippleTrim(base, A, "out", -1, 10);
+  assert.deepEqual(v(r), [["a", 0, 3], ["b", 3, 3]]);
+  assert.deepEqual(a1(r), [["a", 0, 3], ["b", 3, 3]]);
+  // Ripple at the head: a stays at 0, loses its first second, b moves up
+  r = rippleTrim(base, A, "in", 1, 10);
+  assert.deepEqual(v(r), [["a", 0, 3], ["b", 3, 3]]);
+  assert.equal(r.tracks[0].clips[0].in_point, 1);
+  // Rolling: move the cut 1 s later → a longer, b shorter, total the same
+  r = rollEdit(base, A, "out", 1, () => 10);
+  assert.deepEqual(v(r), [["a", 0, 5], ["b", 5, 2]]);
+  assert.equal(r.tracks[0].clips[1].in_point, 1);
+  // Rate stretch: drag b's end 3 s later → 6 s long at half speed
+  r = rateStretch(base, B, "out", 3);
+  assert.deepEqual(v(r), [["a", 0, 4], ["b", 4, 6]]);
+  assert.equal(r.tracks[0].clips[1].props.speed, 0.5);
+  assert.equal(rateStretch(base, A, "out", 1), base);  // would run into b: refused
+  // Slip: drag b left 2 s → shows 2 s later in the source, same place and length
+  r = slipClip(base, B, -2, 10);
+  assert.deepEqual(v(r), v(base));
+  assert.deepEqual([r.tracks[0].clips[1].in_point, r.tracks[0].clips[1].out_point], [2, 5]);
+  assert.equal(slipClip(base, B, 1, 10), base);  // already at the start of its source
+  // Track select forward
+  assert.equal(selectForward(base, 4).length, 2);  // b and its sound
+  assert.equal(selectForward(base, 0).length, 4);
+});
