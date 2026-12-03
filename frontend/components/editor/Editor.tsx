@@ -5,6 +5,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
+import { filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
   addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
   duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink,
@@ -28,6 +29,9 @@ const recoveryKey = (tid: string) => `cg-recovery:${tid}`;
 export function Editor({ projectId }: { projectId: string }) {
   const project = useApi<any>(`/projects/${projectId}`);
   const mediaQ = useApi<any[]>(`/media?project_id=${projectId}`, { poll: (d) => (d?.some((m) => ["uploaded", "analysing"].includes(m.status)) ? 3000 : 20000) });
+  // one upload queue for the whole project: drop files or folders on the media panel, preview or timeline
+  const uploader = useUploader(projectId, mediaQ.reload);
+  const [fileOver, setFileOver] = useState(false);
   const brand = useApi<any[]>("/brand");
   const perf = useApi<any>("/system/performance");
   const [timelineId, setTimelineId] = useState<string | null>(null);
@@ -322,7 +326,22 @@ export function Editor({ projectId }: { projectId: string }) {
   const status = saving ? "Saving…" : conflict ? "Conflict" : dirty ? "Unsaved" : savedAt ? `${savedAt.auto ? "Autosaved" : "Saved"} ${savedAt.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : "Saved";
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col"
+      onDragOver={(e) => { if (hasFiles(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setFileOver(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setFileOver(false); }}
+      onDrop={async (e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault(); setFileOver(false);
+        const n = uploader.send(await filesFromDrop(e.dataTransfer));
+        if (n) { setPanel("media"); setToast(`Uploading ${n} file${n === 1 ? "" : "s"} into this project. They appear in Media; drag them onto the timeline when ready.`); }
+      }}>
+      {fileOver && (
+        <div className="pointer-events-none absolute inset-0 z-[60] flex items-center justify-center bg-ink-950/70">
+          <div className="rounded-2xl border-2 border-dashed border-brand-400 bg-ink-900 px-8 py-6 text-center text-sm text-brand-300">
+            Drop files or folders to upload them into this project<br /><span className="text-xs text-ink-300">As many as you like: three upload at a time</span>
+          </div>
+        </div>
+      )}
       {/* toolbar */}
       <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap border-b border-ink-700 bg-ink-900 px-3 py-1.5">
         <Link href="/video" className="rounded p-1.5 hover:bg-ink-700" aria-label="Back to projects"><ArrowLeft className="h-4 w-4" /></Link>
@@ -396,7 +415,7 @@ export function Editor({ projectId }: { projectId: string }) {
       ) : page === "media" ? (
         <div className="grid min-h-0 flex-1 grid-cols-[420px_minmax(0,1fr)]">
           <aside className="min-h-0 overflow-y-auto border-r border-ink-700 bg-ink-900">
-            <MediaPanel projectId={projectId} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />
+            <MediaPanel projectId={projectId} uploader={uploader} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />
           </aside>
           <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">
             <section className="flex min-h-0 flex-col bg-ink-950">
@@ -427,7 +446,7 @@ export function Editor({ projectId }: { projectId: string }) {
               ))}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
-              {panel === "media" && <MediaPanel projectId={projectId} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />}
+              {panel === "media" && <MediaPanel projectId={projectId} uploader={uploader} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />}
               {panel === "ai" && (
                 <div className="space-y-3 p-3 text-xs">
                   <p className="text-ink-300">The AI analyses every clip (exposure, focus, shake, audio), drops unusable shots and builds an editable timeline. Nothing is final until you say so.</p>

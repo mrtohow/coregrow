@@ -150,7 +150,7 @@ def list_media(project_id: Optional[str] = None, kind: Optional[str] = None, db:
         q = q.filter(MediaFile.project_id == project_id)
     if kind:
         q = q.filter(MediaFile.kind == kind)
-    return [media_out(m) for m in q.order_by(MediaFile.created_at.desc()).limit(500).all()]
+    return [media_out(m) for m in q.order_by(MediaFile.created_at.desc()).limit(20000).all()]
 
 
 @router.get("/media/storage")

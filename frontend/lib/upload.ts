@@ -1,6 +1,7 @@
+import { useCallback, useRef, useState } from "react";
 import { API_URL, ApiError, api } from "./api";
 
-export type UploadProgress = { file: string; sent: number; total: number; status: "uploading" | "finishing" | "done" | "error"; error?: string };
+export type UploadProgress = { file: string; sent: number; total: number; status: "queued" | "uploading" | "finishing" | "done" | "error"; error?: string };
 
 const KEY = (f: File) => `cg-upload:${f.name}:${f.size}:${f.lastModified}`;
 
@@ -54,3 +55,88 @@ export async function uploadFile(file: File, projectId: string | null, onProgres
   onProgress({ file: file.name, sent: file.size, total: file.size, status: "done" });
   return media;
 }
+
+// ---------------------------------------------------------------- many files at once
+
+/** Files that are never media: skipped when a whole folder is dropped. */
+const JUNK = /^(\.|~\$|Thumbs\.db$|desktop\.ini$)/i;
+
+/**
+ * Every file in a drop, including the contents of dropped folders (and their sub-folders).
+ * Hidden/system files such as .DS_Store are skipped.
+ */
+export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
+  const entries = Array.from(dt.items || []).filter((i) => i.kind === "file").map((i) => (i as any).webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) return Array.from(dt.files).filter((f) => !JUNK.test(f.name));
+  const out: File[] = [];
+  const walk = async (entry: any): Promise<void> => {
+    if (entry.isFile) {
+      const f: File = await new Promise((ok, bad) => entry.file(ok, bad));
+      if (!JUNK.test(f.name)) out.push(f);
+    } else if (entry.isDirectory && !JUNK.test(entry.name)) {
+      const reader = entry.createReader();
+      // readEntries returns at most ~100 entries per call: keep reading until it returns none
+      for (;;) {
+        const batch: any[] = await new Promise((ok, bad) => reader.readEntries(ok, bad));
+        if (!batch.length) break;
+        for (const e of batch) await walk(e);
+      }
+    }
+  };
+  for (const e of entries) await walk(e);
+  return out;
+}
+
+export const hasFiles = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes("Files");
+
+export type UploadItem = UploadProgress & { key: string };
+export const fileKey = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
+
+/**
+ * Upload queue for any number of files: three at a time, each resumable.
+ * Shared by the whole project (media panel, timeline, preview) so one list shows every upload.
+ */
+export function useUploader(projectId: string | null, onChanged: () => void, concurrency = 3) {
+  const [items, setItems] = useState<Record<string, UploadItem>>({});
+  const [failed, setFailed] = useState<File[]>([]);
+  const queue = useRef<File[]>([]);
+  const running = useRef(0);
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+
+  const pump = useCallback(() => {
+    while (running.current < concurrency && queue.current.length) {
+      const f = queue.current.shift()!;
+      const key = fileKey(f);
+      running.current++;
+      uploadFile(f, projectId, (p) => setItems((u) => ({ ...u, [key]: { ...p, key } })))
+        .then(() => setFailed((x) => x.filter((y) => fileKey(y) !== key)))
+        .catch((e) => {
+          setFailed((x) => (x.some((y) => fileKey(y) === key) ? x : [...x, f]));
+          setItems((u) => ({ ...u, [key]: { key, file: f.name, sent: u[key]?.sent || 0, total: f.size, status: "error", error: e?.message || "Upload failed" } }));
+        })
+        .finally(() => { running.current--; changed.current(); pump(); });
+    }
+  }, [projectId, concurrency]);
+
+  const send = useCallback((files: File[]) => {
+    const fresh = files.filter((f) => !JUNK.test(f.name));
+    if (!fresh.length) return 0;
+    setItems((u) => {
+      const next = { ...u };
+      for (const f of fresh) next[fileKey(f)] = { key: fileKey(f), file: f.name, sent: 0, total: f.size, status: "queued" };
+      return next;
+    });
+    queue.current.push(...fresh);
+    pump();
+    return fresh.length;
+  }, [pump]);
+
+  const clearDone = useCallback(() => setItems((u) => Object.fromEntries(Object.entries(u).filter(([, v]) => v.status !== "done"))), []);
+  const list = Object.values(items);
+  const done = list.filter((i) => i.status === "done").length;
+  const errors = list.filter((i) => i.status === "error").length;
+  const active = list.length - done - errors;
+  return { send, items: list, failed, retry: () => { const f = failed; setFailed([]); send(f); }, clearDone, done, errors, active, total: list.length };
+}
+export type Uploader = ReturnType<typeof useUploader>;
