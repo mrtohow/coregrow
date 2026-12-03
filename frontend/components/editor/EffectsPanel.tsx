@@ -5,7 +5,8 @@ import { ANIMS_IN, ANIMS_OUT, styleOf, TEMPLATES, TITLE_DEFAULTS, TitleTemplate 
 import { useFonts } from "./TitleControls";
 import { Slider } from "./Inspector";
 
-/** The Effects library (left panel): transitions, title fonts, colours and video effects.
+/** The left-panel libraries. Effects: transitions, colour looks and video effects.
+ *  Text: title templates, text animations, fonts and title colours.
  *  Pick a clip on the timeline, then click an item here; fine-tune it in Effect Controls on the right. */
 
 const TRANSITIONS: [string, string, string][] = [
@@ -43,8 +44,8 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
   );
 }
 
-export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onToast }: {
-  doc: Doc; selected: string | null; playhead: number;
+export function EffectsPanel({ mode = "effects", doc, selected, playhead, onChange, onSelect, onToast }: {
+  mode?: "effects" | "text"; doc: Doc; selected: string | null; playhead: number;
   onChange: (d: Doc) => void; onSelect: (id: string) => void; onToast: (msg: string) => void;
 }) {
   const [dur, setDur] = useState(0.8);
@@ -93,9 +94,17 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
   return (
     <div className="text-xs">
       <div className="border-b border-ink-700 bg-ink-850 px-3 py-2 text-[11px] text-ink-300">
-        {clip ? <>Applying to: <span className="text-ink-100">{isText ? `Title “${clip.props.text || ""}”` : f?.track.name}</span></> : "Select a clip on the timeline, then click an effect."}
+        {mode === "text"
+          ? (isText ? <>Changing title: <span className="text-ink-100">“{clip!.props.text || ""}”</span></> : "Click a template or font to add a title at the playhead, or select a title on the timeline to restyle it.")
+          : (clip && !isText ? <>Applying to: <span className="text-ink-100">{f?.track.name}</span></> : "Select a video clip on the timeline, then click an effect.")}
       </div>
+      {mode === "text" && (
+        <div className="border-b border-ink-700 p-3">
+          <button className={`${btn} w-full text-center text-sm`} onClick={() => { addTitle("New title", {}); onToast("Title added. Change its words in Effect Controls"); }}>+ Add a plain title</button>
+        </div>
+      )}
 
+      {mode === "effects" && <>
       <Group title="Video transitions" hint="Goes between the selected clip and the next one.">
         <div className="grid gap-1.5">
           {TRANSITIONS.map(([type, name, tip]) => (
@@ -111,6 +120,9 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
         )}
       </Group>
 
+      </>}
+
+      {mode === "text" && <>
       <Group title="Title templates" hint={isText ? "Click to give the selected title this look and animation." : "Click to add a ready-made title at the playhead."}>
         <div className="grid grid-cols-2 gap-1.5">
           {TEMPLATES.map((t) => (
@@ -145,24 +157,26 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
         </div>
       </Group>
 
-      <Group title="Colours" hint={isText ? "Title colour." : "Colour looks for the selected clip. Fine-tune them in Effect Controls → Colour."}>
-        {isText ? (
-          <div className="flex flex-wrap gap-1.5">
-            {SWATCHES.map((c) => (
-              <button key={c} aria-label={`Colour ${c}`} title={c} onClick={() => set((x) => ({ ...x, props: { ...x.props, style: { ...x.props.style, color: c } } }))}
-                className={`h-7 w-7 rounded-full border-2 ${clip?.props.style.color.slice(0, 7).toUpperCase() === c ? "border-brand-400" : "border-ink-600"}`} style={{ background: c }} />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-1.5">
-            {LOOKS.map(([name, g, bg]) => (
-              <button key={name} onClick={() => isPicture ? set((c) => ({ ...c, props: { ...c.props, grade: { ...c.props.grade, ...(name === "Natural" ? {} : LOOKS[0][1]), ...g } } })) : onToast("Select a video clip on the timeline first")}
-                className={`${btn} flex items-center gap-2`}>
-                <span className="h-5 w-5 shrink-0 rounded" style={{ background: bg }} />{name}
-              </button>
-            ))}
-          </div>
-        )}
+      <Group title="Title colour" hint={isText ? "Colour of the selected title. More colour options are in Effect Controls." : "Select a title on the timeline first."}>
+        <div className="flex flex-wrap gap-1.5">
+          {SWATCHES.map((c) => (
+            <button key={c} aria-label={`Colour ${c}`} title={c} onClick={() => isText ? setStyle({ color: c }) : onToast("Select a title on the timeline first")}
+              className={`h-7 w-7 rounded-full border-2 ${isText && clip?.props.style.color.slice(0, 7).toUpperCase() === c ? "border-brand-400" : "border-ink-600"}`} style={{ background: c }} />
+          ))}
+        </div>
+      </Group>
+      </>}
+
+      {mode === "effects" && <>
+      <Group title="Colour looks" hint="Colour looks for the selected clip. Fine-tune them in Effect Controls → Colour.">
+        <div className="grid grid-cols-2 gap-1.5">
+          {LOOKS.map(([name, g, bg]) => (
+            <button key={name} onClick={() => isPicture ? set((c) => ({ ...c, props: { ...c.props, grade: { ...c.props.grade, ...(name === "Natural" ? {} : LOOKS[0][1]), ...g } } })) : onToast("Select a video clip on the timeline first")}
+              className={`${btn} flex items-center gap-2`}>
+              <span className="h-5 w-5 shrink-0 rounded" style={{ background: bg }} />{name}
+            </button>
+          ))}
+        </div>
       </Group>
 
       <Group title="Video effects" hint="Added to the selected clip. Turn them off or remove them in Effect Controls.">
@@ -177,6 +191,7 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
           ))}
         </div>
       </Group>
+      </>}
     </div>
   );
 }

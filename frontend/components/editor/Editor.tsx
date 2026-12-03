@@ -84,7 +84,7 @@ export function Editor({ projectId }: { projectId: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
-  const [panel, setPanel] = useState<"media" | "effects" | "ai" | "captions">("media");
+  const [panel, setPanel] = useState<"media" | "effects" | "text" | "ai" | "captions">("media");
   const [page, setPage] = useState<Page>("edit");
   const goPage = (pg: Page) => { setPage(pg); setShowExport(false); try { localStorage.setItem("cg-editor-page", pg); } catch {} };
   useEffect(() => { const v = localStorage.getItem("cg-editor-page") as Page | null; if (v && PAGES.some(([p]) => p === v)) setPage(v); }, []);
@@ -441,7 +441,7 @@ export function Editor({ projectId }: { projectId: string }) {
           {/* left panel */}
           <aside className="row-span-1 hidden min-h-0 flex-col border-r border-ink-700 bg-ink-900 lg:flex">
             <div className="flex border-b border-ink-700 text-xs">
-              {(["media", "effects", "ai", "captions"] as const).map((p) => (
+              {(["media", "effects", "text", "ai", "captions"] as const).map((p) => (
                 <button key={p} onClick={() => setPanel(p)} className={`flex-1 py-2 capitalize ${panel === p ? "border-b-2 border-brand-500 text-ink-50" : "text-ink-300"}`}>{p === "ai" ? "AI editor" : p}</button>
               ))}
             </div>
@@ -458,7 +458,7 @@ export function Editor({ projectId }: { projectId: string }) {
                   {agent.taskId && <Button size="sm" variant="ghost" onClick={async () => { await project.reload(); if (timelineId) load(timelineId); }}>Refresh timelines</Button>}
                 </div>
               )}
-              {panel === "effects" && <EffectsPanel doc={doc} selected={selected} playhead={playhead} onChange={change} onSelect={(id) => { setSelected(id); setSelectedTrack(null); }} onToast={setToast} />}
+              {(panel === "effects" || panel === "text") && <EffectsPanel key={panel} mode={panel} doc={doc} selected={selected} playhead={playhead} onChange={change} onSelect={(id) => { setSelected(id); setSelectedTrack(null); }} onToast={setToast} />}
               {panel === "captions" && <CaptionsPanel doc={doc} playhead={playhead} onChange={change} />}
             </div>
           </aside>
