@@ -2,7 +2,7 @@
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { TaskView, useAgentRun } from "@/components/TaskView";
-import { Button, Card, Empty, ErrorBox, PageHeader, Select, Stat } from "@/components/ui";
+import { Button, Card, DeleteButton, Empty, ErrorBox, PageHeader, Select, Stat } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 
 export default function Analytics() {
@@ -42,8 +42,8 @@ export default function Analytics() {
           </Card>
           <Card title="Top content">
             {!q.data.top_posts.length ? <p className="text-sm text-ink-300">No measured posts yet.</p> : (
-              <table className="w-full text-sm"><thead><tr className="text-left text-xs text-ink-400"><th className="py-1">Title</th><th>Platform</th><th className="text-right">Views</th></tr></thead>
-                <tbody>{q.data.top_posts.map((p: any, i: number) => <tr key={i} className="border-t border-ink-700"><td className="py-2">{p.url ? <a className="hover:underline" href={p.url} target="_blank" rel="noreferrer noopener">{p.title}</a> : p.title}</td><td className="capitalize">{p.platform}</td><td className="text-right tabular-nums">{p.views.toLocaleString()}</td></tr>)}</tbody></table>
+              <table className="w-full text-sm"><thead><tr className="text-left text-xs text-ink-400"><th className="py-1">Title</th><th>Platform</th><th className="text-right">Views</th><th className="w-10" /></tr></thead>
+                <tbody>{q.data.top_posts.map((p: any, i: number) => <tr key={i} className="border-t border-ink-700"><td className="py-2">{p.url ? <a className="hover:underline" href={p.url} target="_blank" rel="noreferrer noopener">{p.title}</a> : p.title}</td><td className="capitalize">{p.platform}</td><td className="text-right tabular-nums">{p.views.toLocaleString()}</td><td className="text-right">{p.post_id && <DeleteButton title="Remove this post's stats (the next sync brings them back while the post is live)" confirm="Remove?" onDelete={async () => { await api(`/analytics/posts/${p.post_id}`, { method: "DELETE" }); q.reload(); }} />}</td></tr>)}</tbody></table>
             )}
           </Card>
         </div>

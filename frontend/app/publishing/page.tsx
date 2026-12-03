@@ -2,7 +2,7 @@
 import { ExternalLink, RotateCcw, Send } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { Badge, Button, Card, Empty, ErrorBox, Input, Label, PageHeader, Select, StatusBadge } from "@/components/ui";
+import { Badge, Button, Card, DeleteButton, Empty, ErrorBox, Input, Label, PageHeader, Select, StatusBadge } from "@/components/ui";
 import { useMe } from "@/components/AppShell";
 import { SocialConnections } from "@/components/SocialConnections";
 import { api, useApi } from "@/lib/api";
@@ -64,6 +64,11 @@ export default function Publishing() {
                 {p.url && <a href={p.url} target="_blank" rel="noreferrer noopener" className="text-brand-300"><ExternalLink className="h-4 w-4" /></a>}
                 {p.status === "scheduled" && <Button size="sm" variant="ghost" onClick={async () => { await api(`/publishing/posts/${p.id}/cancel`, { method: "POST" }); posts.reload(); }}>Cancel</Button>}
                 {p.status === "failed" && <Button size="sm" variant="ghost" onClick={async () => { await api(`/publishing/posts/${p.id}/retry`, { method: "POST" }).catch((e) => setErr(e.message)); posts.reload(); }}><RotateCcw className="h-3.5 w-3.5" /> Retry</Button>}
+                {me?.user.role === "owner" && p.status !== "publishing" && (
+                  <DeleteButton title={p.status === "published" ? "Remove from this list (the post stays live on the platform)" : "Remove this post"}
+                    confirm={p.status === "published" ? "Remove from list? (stays live)" : "Remove?"}
+                    onDelete={async () => { await api(`/publishing/posts/${p.id}`, { method: "DELETE" }); posts.reload(); approved.reload(); }} />
+                )}
                 {p.error && <p className="w-full text-xs text-red-300">{p.error}</p>}
               </li>
             ))}

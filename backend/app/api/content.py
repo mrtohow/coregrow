@@ -118,7 +118,63 @@ def submit_for_approval(cid: str, db: Session = Depends(get_db), user: User = De
     return item_out(db, i)
 
 
+def _free_design_image(db: Session, media_id: Optional[str], keep_item: Optional[str] = None) -> None:
+    """A design's rendered PNG belongs to the design: remove it when nothing else uses it."""
+    from app.models import BrandAsset, Project, TimelineClip
+    if not media_id:
+        return
+    m = db.get(MediaFile, media_id)
+    if not m or m.kind != "image" or not (m.filename or "").startswith("design-"):
+        return
+    q = db.query(ContentItem).filter(ContentItem.media_file_id == m.id)
+    if keep_item:
+        q = q.filter(ContentItem.id != keep_item)
+    if q.first() or db.query(TimelineClip).filter_by(media_file_id=m.id).first() \
+            or db.query(BrandAsset).filter_by(media_file_id=m.id).first():
+        return
+    st = get_storage()
+    for k in (m.storage_key, m.proxy_key, m.thumbnail_key):
+        if k:
+            st.delete(k)
+    db.delete(m)
+
+
+@router.delete("/content/{cid}")
+def delete_content(cid: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Delete one research result, idea, script, caption, design, report... with its approval requests,
+    calendar entries and publishing history. Nothing already posted on a social network is touched."""
+    i = get_owned(db, ContentItem, cid, user.id)
+    if db.query(PublishedPost).filter_by(content_item_id=i.id, status="publishing").first():
+        raise HTTPException(409, "This is being published right now. Try again in a minute.")
+    media_id = i.media_file_id if i.kind == "design" else None
+    audit(db, request, user.id, "content.delete", "content_item", i.id, kind=i.kind, title=i.title[:120])
+    db.delete(i)
+    db.flush()
+    _free_design_image(db, media_id)
+    db.commit()
+    return {"deleted": True}
+
+
 # --------------------------------------------------------------------------- approvals
+@router.delete("/approvals/{aid}")
+def remove_approval(aid: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Take a request out of the Approval Centre. The content stays (as a draft) in its own page."""
+    ap = db.get(Approval, aid)
+    item = db.get(ContentItem, ap.content_item_id) if ap else None
+    if not ap or item.owner_id != user.id:
+        raise HTTPException(404, "Approval not found")
+    if db.query(PublishedPost).filter(PublishedPost.content_item_id == item.id,
+                                      PublishedPost.status.in_(("scheduled", "publishing"))).first():
+        raise HTTPException(409, "This content is scheduled to publish. Cancel the post in Publishing first.")
+    latest = db.query(Approval).filter_by(content_item_id=item.id).order_by(Approval.created_at.desc()).first()
+    audit(db, request, user.id, "approval.remove", "content_item", item.id, approval_id=ap.id, status=ap.status)
+    db.delete(ap)
+    if latest and latest.id == ap.id and item.status != "published":
+        item.status = "draft"
+    db.commit()
+    return {"deleted": True}
+
+
 @router.get("/approvals")
 def list_approvals(status: str = "pending", db: Session = Depends(get_db), user: User = Depends(current_user)):
     q = (db.query(Approval, ContentItem).join(ContentItem, ContentItem.id == Approval.content_item_id)
@@ -261,6 +317,28 @@ def cancel_post(pid: str, db: Session = Depends(get_db), user: User = Depends(re
     p.status = "cancelled"
     db.commit()
     return ser(p)
+
+
+@router.delete("/publishing/posts/{pid}")
+def delete_post(pid: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("owner"))):
+    """Remove a post from the publishing list (and its stats). A post already live on the platform stays
+    there: delete it on the platform itself."""
+    p = db.get(PublishedPost, pid)
+    item = db.get(ContentItem, p.content_item_id) if p else None
+    if not p or item.owner_id != user.id:
+        raise HTTPException(404, "Post not found")
+    if p.status == "publishing":
+        raise HTTPException(409, "This post is being published right now. Try again in a minute.")
+    if p.status == "scheduled":
+        db.query(ContentCalendarEntry).filter_by(content_item_id=item.id, social_account_id=p.social_account_id,
+                                                 scheduled_at=p.scheduled_at).delete()
+    audit(db, request, user.id, "publishing.remove", "content_item", item.id, post_id=p.id, status=p.status)
+    db.delete(p)
+    db.flush()
+    if item.status == "scheduled" and not db.query(PublishedPost).filter_by(content_item_id=item.id, status="scheduled").first():
+        item.status = "approved"
+    db.commit()
+    return {"deleted": True}
 
 
 @router.post("/publishing/posts/{pid}/retry", status_code=202)

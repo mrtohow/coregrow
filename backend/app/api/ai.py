@@ -86,3 +86,15 @@ def retry_task(tid: str, db: Session = Depends(get_db), user: User = Depends(req
         raise HTTPException(409, "Nothing to retry")
     enqueue("ai", t.id)
     return task_out(t)
+
+
+@router.delete("/tasks/{tid}")
+def delete_task(tid: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
+    """Remove a task from the history. What it created (research, scripts, designs...) stays in its own page."""
+    t = get_owned(db, AITask, tid, user.id)
+    if t.status in ("planning", "running"):
+        raise HTTPException(409, "This task is still running. Wait for it to finish, then delete it.")
+    audit(db, request, user.id, "ai.task_delete", "ai_task", t.id)
+    db.delete(t)
+    db.commit()
+    return {"deleted": True}

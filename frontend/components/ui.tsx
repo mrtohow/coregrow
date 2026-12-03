@@ -1,6 +1,7 @@
 "use client";
 import clsx from "clsx";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2, Trash2 } from "lucide-react";
+import { useState } from "react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 export function Button({ variant = "primary", size = "md", loading, className, children, ...p }:
@@ -145,5 +146,29 @@ export function Stat({ label, value, hint }: { label: string; value: ReactNode; 
       <div className="mt-1 text-2xl font-semibold tabular-nums text-ink-50">{value}</div>
       {hint && <div className="mt-1 text-[11px] text-ink-400">{hint}</div>}
     </div>
+  );
+}
+
+/** Trash button with an inline "Delete? Yes / No" step. `onDelete` does the request; its error is shown. */
+export function DeleteButton({ onDelete, label = "Delete", confirm = "Delete?", title, className }:
+  { onDelete: () => Promise<unknown>; label?: string; confirm?: string; title?: string; className?: string }) {
+  const [ask, setAsk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!ask) return (
+    <button type="button" title={title || label} aria-label={label}
+      onClick={(e) => { e.stopPropagation(); setAsk(true); setErr(null); }}
+      className={clsx("inline-flex items-center gap-1 rounded-md p-1.5 text-ink-400 hover:bg-red-500/15 hover:text-red-300", className)}>
+      <Trash2 className="h-3.5 w-3.5" />{err && <span className="text-[11px] text-red-300">{err}</span>}
+    </button>
+  );
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px]" onClick={(e) => e.stopPropagation()}>
+      <span className="text-red-200">{confirm}</span>
+      <button type="button" disabled={busy} className="rounded bg-red-600 px-2 py-0.5 text-white hover:bg-red-500 disabled:opacity-60"
+        onClick={async () => { setBusy(true); try { await onDelete(); setAsk(false); } catch (e: any) { setErr(e.message); setAsk(false); } finally { setBusy(false); } }}>
+        {busy ? "…" : "Yes"}</button>
+      <button type="button" className="rounded px-2 py-0.5 text-ink-300 hover:bg-ink-700" onClick={() => setAsk(false)}>No</button>
+    </span>
   );
 }

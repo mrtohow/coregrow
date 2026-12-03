@@ -190,3 +190,11 @@ def test_fit_fill_and_stretch_framing_in_the_export_graph(tmp_path):
     assert scale_for("fit") == ("720", "406")
     assert scale_for("fill") == ("2276", "1280")
     assert scale_for("stretch") == ("720", "1280")
+
+
+def test_openai_errors_are_explained_plainly():
+    from app.agents.llm import explain
+    no_credit = explain(RuntimeError("Error code: 429 - {'error': {'message': 'You have no credits remaining.', 'type': 'insufficient_quota', 'code': 'credit_balance_exhausted'}}"))
+    assert "no credit" in no_credit and "Billing" in no_credit and "key itself is fine" in no_credit
+    assert "rejected the API key" in explain(RuntimeError("Error code: 401 - invalid_api_key"))
+    assert "rate limit" in explain(RuntimeError("Error code: 429 - rate_limit_exceeded"))

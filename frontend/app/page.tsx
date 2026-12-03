@@ -23,12 +23,11 @@ export default function Dashboard() {
       {data && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
-            <Stat label="Active projects" value={data.counts.projects} />
-            <Stat label="Pending approvals" value={data.counts.pending_approvals} />
-            <Stat label="Scheduled" value={data.counts.scheduled} />
-            <Stat label="Published" value={data.counts.published} />
-            <Stat label="Rendering" value={data.counts.rendering} />
-            <Stat label="AI tasks running" value={data.counts.ai_running} />
+            {([["Active projects", data.counts.projects, "/video"], ["Pending approvals", data.counts.pending_approvals, "/approvals"],
+              ["Scheduled", data.counts.scheduled, "/calendar"], ["Published", data.counts.published, "/publishing"],
+              ["Rendering", data.counts.rendering, "/video"], ["AI tasks running", data.counts.ai_running, "/command"]] as [string, number, string][]).map(([l, v, href]) => (
+              <Link key={l} href={href} className="block rounded-xl transition hover:ring-2 hover:ring-brand-500/60 focus-visible:ring-2 focus-visible:ring-brand-500"><Stat label={l} value={v} /></Link>
+            ))}
           </div>
           <div className="grid gap-6 lg:grid-cols-3">
             <Card title="Current projects" action={<Link className="text-xs text-brand-300" href="/video">All projects</Link>} className="lg:col-span-2">
@@ -51,14 +50,16 @@ export default function Dashboard() {
               {!data.pending_approvals.length ? <p className="text-sm text-ink-300">Nothing waiting for you.</p> : (
                 <ul className="space-y-2.5">
                   {data.pending_approvals.map((a: any) => (
-                    <li key={a.id} className="flex items-start justify-between gap-2 text-sm">
-                      <span className="line-clamp-2">{a.title}</span><Badge tone="amber">{a.kind}</Badge>
+                    <li key={a.id}>
+                      <Link href="/approvals" className="flex items-start justify-between gap-2 rounded-md text-sm hover:text-brand-300">
+                        <span className="line-clamp-2">{a.title}</span><Badge tone="amber">{a.kind}</Badge>
+                      </Link>
                     </li>
                   ))}
                 </ul>
               )}
             </Card>
-            <Card title="Video rendering">
+            <Card title="Video rendering" action={<Link className="text-xs text-brand-300" href="/video">Open Video Editor</Link>}>
               {!data.renders.length ? <p className="text-sm text-ink-300">No renders yet.</p> : (
                 <ul className="space-y-3">
                   {data.renders.map((r: any) => (
@@ -83,19 +84,19 @@ export default function Dashboard() {
                 </ul>
               )}
             </Card>
-            <Card title="Scheduled & published">
+            <Card title="Scheduled & published" action={<span className="flex gap-3"><Link className="text-xs text-brand-300" href="/calendar">Calendar</Link><Link className="text-xs text-brand-300" href="/publishing">Publishing</Link></span>}>
               <ul className="space-y-2.5 text-sm">
                 {[...data.scheduled.map((s: any) => ({ ...s, k: "scheduled", t: s.scheduled_at })), ...data.published.map((s: any) => ({ ...s, k: "published", t: s.published_at }))]
                   .map((s: any) => (
                     <li key={s.id} className="flex items-center justify-between gap-2">
-                      <span className="truncate">{s.url ? <a href={s.url} target="_blank" rel="noreferrer" className="hover:underline">{s.title}</a> : s.title}</span>
+                      <span className="truncate">{s.url ? <a href={s.url} target="_blank" rel="noreferrer" className="hover:underline">{s.title}</a> : <Link href={s.k === "scheduled" ? "/calendar" : "/publishing"} className="hover:underline">{s.title}</Link>}</span>
                       <span className="shrink-0 text-[11px] text-ink-400">{s.platform} · {when(s.t)}</span>
                     </li>
                   ))}
                 {!data.scheduled.length && !data.published.length && <li className="text-ink-300">Nothing scheduled. Approved content can be scheduled from Publishing.</li>}
               </ul>
             </Card>
-            <Card title="Performance (last 30 days)" className="lg:col-span-3">
+            <Card title="Performance (last 30 days)" className="lg:col-span-3" action={<Link className="text-xs text-brand-300" href="/analytics">Open Analytics</Link>}>
               {!Object.keys(data.performance).length ? (
                 <p className="text-sm text-ink-300">No platform data yet. Metrics appear after you connect an account and publish approved content.</p>
               ) : (

@@ -3,7 +3,7 @@ import { Send, Sparkles } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useState } from "react";
 import { TaskView } from "@/components/TaskView";
-import { Badge, Button, Card, ErrorBox, PageHeader, Select, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Card, DeleteButton, ErrorBox, PageHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { ago } from "@/lib/format";
 
@@ -75,11 +75,15 @@ function Command() {
             <ul className="max-h-[520px] divide-y divide-ink-700 overflow-y-auto">
               {!tasks.data?.length && <li className="p-4 text-sm text-ink-300">No tasks yet.</li>}
               {tasks.data?.map((t) => (
-                <li key={t.id}>
-                  <button onClick={() => router.push(`/command?task=${t.id}`)} className={`w-full px-4 py-3 text-left hover:bg-ink-800 ${selected === t.id ? "bg-ink-800" : ""}`}>
+                <li key={t.id} className={`flex items-start hover:bg-ink-800 ${selected === t.id ? "bg-ink-800" : ""}`}>
+                  <button onClick={() => router.push(`/command?task=${t.id}`)} className="min-w-0 flex-1 px-4 py-3 text-left">
                     <div className="flex items-start justify-between gap-2"><span className="line-clamp-2 text-sm">{t.instruction}</span><StatusBadge status={t.status} /></div>
                     <span className="text-[11px] text-ink-400">{ago(t.created_at)} · {t.runs.length} steps</span>
                   </button>
+                  {!["planning", "running"].includes(t.status) && (
+                    <DeleteButton className="mr-2 mt-2.5" title="Remove from history (what it created stays in its own page)" confirm="Remove?"
+                      onDelete={async () => { await api(`/ai/tasks/${t.id}`, { method: "DELETE" }); if (selected === t.id) router.push("/command"); tasks.reload(); }} />
+                  )}
                 </li>
               ))}
             </ul>

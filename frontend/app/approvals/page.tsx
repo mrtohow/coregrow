@@ -1,7 +1,7 @@
 "use client";
 import { CheckCircle2, MessageSquareWarning, ShieldCheck, XCircle } from "lucide-react";
 import { useState } from "react";
-import { Badge, Button, Card, Empty, ErrorBox, PageHeader, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Card, DeleteButton, Empty, ErrorBox, PageHeader, StatusBadge, Textarea } from "@/components/ui";
 import { Evidence } from "@/components/ContentList";
 import { useMe } from "@/components/AppShell";
 import { api, useApi } from "@/lib/api";
@@ -19,7 +19,11 @@ function ApprovalCard({ a, onDone, canDecide }: { a: any; onDone: () => void; ca
     setBusy(null);
   }
   return (
-    <Card title={<span className="flex items-center gap-2"><Badge tone="blue">{c.kind}</Badge>{c.platform && <Badge>{c.platform}</Badge>}<span className="truncate">{c.title}</span></span>} action={<StatusBadge status={a.status} />}>
+    <Card title={<span className="flex items-center gap-2"><Badge tone="blue">{c.kind}</Badge>{c.platform && <Badge>{c.platform}</Badge>}<span className="truncate">{c.title}</span></span>} action={<span className="flex items-center gap-1"><StatusBadge status={a.status} />
+      <DeleteButton label="Remove from Approval Centre" title="Remove from Approval Centre (the content stays as a draft)" confirm="Remove request?"
+        onDelete={async () => { await api(`/approvals/${a.id}`, { method: "DELETE" }); onDone(); }} />
+      <DeleteButton label="Delete content" title={`Delete this ${c.kind} completely`} confirm={`Delete the ${c.kind}?`}
+        className="ml-0.5" onDelete={async () => { await api(`/content/${c.id}`, { method: "DELETE" }); onDone(); }} /></span>}>
       <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
         <div className="space-y-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}

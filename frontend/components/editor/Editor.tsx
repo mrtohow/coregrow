@@ -10,7 +10,7 @@ import {
   duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink,
 } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
-import { Button, ErrorBox, Loading, Select, Textarea } from "../ui";
+import { Button, DeleteButton, ErrorBox, Loading, Select, Textarea } from "../ui";
 import { timecode } from "@/lib/format";
 import { ColorPage } from "./ColorPage";
 import { ExportPanel } from "./ExportPanel";
@@ -306,6 +306,17 @@ export function Editor({ projectId }: { projectId: string }) {
           {project.data.timelines?.map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.width}×{t.height}</option>)}
         </Select>
         <Button size="sm" variant="ghost" onClick={newTimeline} title="New timeline"><Plus className="h-3.5 w-3.5" /></Button>
+        {(project.data.timelines?.length || 0) > 1 && timelineId && (
+          <DeleteButton label="Delete this timeline" title="Delete this timeline (the media and other timelines stay)" confirm="Delete timeline?"
+            onDelete={async () => {
+              const gone = timelineId;
+              dirtyRef.current = false;  // nothing left to autosave for this timeline
+              await api(`/timelines/${gone}`, { method: "DELETE" });
+              localStorage.removeItem(recoveryKey(gone));
+              const next = project.data.timelines.find((t: any) => t.id !== gone);
+              await project.reload(); if (next) setTimelineId(next.id);
+            }} />
+        )}
         <div className="mx-1 h-5 w-px bg-ink-700" />
         <Button size="sm" variant="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)"><Undo2 className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)"><Redo2 className="h-4 w-4" /></Button>

@@ -59,12 +59,17 @@ function Notifications() {
         <div className="absolute right-0 z-[300] mt-2 w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-ink-600 bg-ink-850 shadow-2xl shadow-black/60 animate-fade-in">
           <div className="flex items-center justify-between border-b border-ink-700 px-4 py-2.5">
             <span className="text-sm font-semibold">Notifications</span>
-            <button className="text-xs text-brand-300" onClick={async () => { await api("/notifications/read-all", { method: "POST" }); reload(); }}>Mark all read</button>
+            <span className="flex gap-3">
+              <button className="text-xs text-brand-300" onClick={async () => { await api("/notifications/read-all", { method: "POST" }); reload(); }}>Mark all read</button>
+              {!!data?.items.length && <button className="text-xs text-ink-300 hover:text-red-300" onClick={async () => { await api("/notifications", { method: "DELETE" }); reload(); }}>Clear all</button>}
+            </span>
           </div>
           <ul className="max-h-[70vh] overflow-y-auto">
             {!data?.items.length && <li className="px-4 py-6 text-center text-xs text-ink-300">You’re all caught up.</li>}
             {data?.items.map((n) => (
-              <li key={n.id} className={clsx("border-b border-ink-700/60 px-4 py-3 text-xs", !n.read_at && "bg-ink-800")}>
+              <li key={n.id} className={clsx("group/n relative border-b border-ink-700/60 px-4 py-3 pr-8 text-xs", !n.read_at && "bg-ink-800")}>
+                <button aria-label="Remove notification" title="Remove" className="absolute right-2 top-2.5 rounded p-1 text-ink-400 opacity-0 hover:bg-ink-700 hover:text-red-300 focus:opacity-100 group-hover/n:opacity-100"
+                  onClick={async () => { await api(`/notifications/${n.id}`, { method: "DELETE" }); reload(); }}><X className="h-3.5 w-3.5" /></button>
                 <div className="flex items-center gap-2">
                   <span className={clsx("h-1.5 w-1.5 rounded-full", { error: "bg-red-400", warning: "bg-amber-400", success: "bg-emerald-400", info: "bg-brand-400" }[n.kind as string] || "bg-ink-400")} />
                   {n.link?.startsWith("/") ? <Link href={n.link} className="font-medium text-ink-50 hover:underline" onClick={() => setOpen(false)}>{n.title}</Link>

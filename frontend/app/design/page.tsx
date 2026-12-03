@@ -2,7 +2,7 @@
 import { ImagePlus, Palette, Send, Wand2 } from "lucide-react";
 import { useState } from "react";
 import { TaskView, useAgentRun } from "@/components/TaskView";
-import { Button, Card, Empty, ErrorBox, Input, Label, PageHeader, Select, StatusBadge, Textarea } from "@/components/ui";
+import { Button, Card, DeleteButton, Empty, ErrorBox, Input, Label, PageHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { uploadFile } from "@/lib/upload";
 
@@ -107,7 +107,9 @@ export default function DesignStudio() {
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 {d.preview_url ? <img src={d.preview_url} alt={d.title} className="aspect-video w-full bg-ink-900 object-contain" /> : <div className="aspect-video bg-ink-900" />}
                 <div className="flex items-center justify-between gap-2 p-3">
-                  <span className="truncate text-sm">{d.title}</span><StatusBadge status={d.status} />
+                  <span className="truncate text-sm">{d.title}</span>
+                  <span className="flex shrink-0 items-center gap-1"><StatusBadge status={d.status} />
+                    <DeleteButton title="Delete this design" onDelete={async () => { await api(`/content/${d.id}`, { method: "DELETE" }); items.reload(); }} /></span>
                 </div>
                 <div className="flex gap-2 px-3 pb-3">
                   <Button size="sm" variant="secondary" onClick={() => setEditing(editing === d.id ? null : d.id)}>Edit layers</Button>

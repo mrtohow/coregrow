@@ -143,3 +143,11 @@ def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_d
           changed=sorted(k for k in values), removed=sorted(k for k, v in values.items() if not v))
     db.commit()
     return appkeys.status()
+
+
+@router.post("/system/app-keys/test")
+def test_app_keys(request: Request, user: User = Depends(require_role("owner"))):
+    """Run a tiny real AI request with the saved key and say plainly whether AI works."""
+    from app.services import appkeys
+    problem = appkeys.test_saved()
+    return {"ok": problem is None, "message": problem or "AI is working: OpenAI answered a test request."}

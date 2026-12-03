@@ -39,6 +39,25 @@ def reset_client() -> None:
     _client = None
 
 
+def explain(exc: Exception) -> str:
+    """Turn an OpenAI failure into something the owner can act on (the raw error is kept at the end)."""
+    raw = str(exc)
+    low = raw.lower()
+    if "insufficient_quota" in low or "credit_balance" in low or "no credits" in low:
+        return ("Your OpenAI account has no credit left, so OpenAI refuses every request (the key itself is fine). "
+                "Add credit at platform.openai.com → Settings → Billing, then press Retry.")
+    if "invalid_api_key" in low or "incorrect api key" in low or "error code: 401" in low:
+        return "OpenAI rejected the API key. Copy a new key from platform.openai.com/api-keys into Settings → AI & connections."
+    if "model_not_found" in low or ("does not exist" in low and "model" in low) or "must be verified" in low:
+        return (f"Your OpenAI account can't use the model '{get_settings().openai_model}' yet "
+                "(new accounts may need organisation verification on platform.openai.com). " + raw[:300])
+    if "rate_limit" in low or "error code: 429" in low:
+        return "OpenAI is limiting requests right now (rate limit). Wait a minute, then press Retry."
+    if "connection" in low or "timed out" in low or "timeout" in low:
+        return "Couldn't reach OpenAI. Check your internet connection, then press Retry."
+    return f"OpenAI request failed: {raw[:500]}"
+
+
 def is_configured() -> bool:
     return bool(get_settings().openai_api_key)
 
@@ -75,7 +94,7 @@ def complete_json(system: str, user: str, schema: Dict[str, Any], name: str = "r
     except AINotConfigured:
         raise
     except Exception as exc:  # network, quota, invalid key, model access ...
-        raise AIError(f"OpenAI request failed: {exc}") from exc
+        raise AIError(explain(exc)) from exc
     text = getattr(resp, "output_text", "") or ""
     try:
         data = json.loads(text)
@@ -93,7 +112,7 @@ def generate_image(prompt: str, size: str = "1536x1024") -> bytes:
     except AINotConfigured:
         raise
     except Exception as exc:
-        raise AIError(f"Image generation failed: {exc}") from exc
+        raise AIError("Image generation failed: " + explain(exc)) from exc
     return base64.b64decode(r.data[0].b64_json)
 
 
@@ -107,7 +126,7 @@ def transcribe(audio_path: str, language: Optional[str] = None) -> List[Dict[str
     except AINotConfigured:
         raise
     except Exception as exc:
-        raise AIError(f"Transcription failed: {exc}") from exc
+        raise AIError("Transcription failed: " + explain(exc)) from exc
     segs = getattr(r, "segments", None) or []
     return [{"start": float(s.start if hasattr(s, "start") else s["start"]),
              "end": float(s.end if hasattr(s, "end") else s["end"]),

@@ -114,6 +114,11 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
             <Input type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" value={openai} onChange={(e) => setOpenai(e.target.value)} /></div>
           <div className="flex gap-2">
             <Button loading={busy === "openai"} disabled={!openai.trim()} onClick={() => save("openai", { openai_api_key: openai }, "OpenAI key saved and working. AI agents are ready.")}>Save and test</Button>
+            {d.openai.set && <Button variant="secondary" loading={busy === "openai-test"} onClick={async () => {
+              setBusy("openai-test"); setMsg(null); setErr(null);
+              try { const r = await api<{ ok: boolean; message: string }>("/system/app-keys/test", { method: "POST" }); r.ok ? setMsg(r.message) : setErr(r.message); }
+              catch (e: any) { setErr(e.message); } finally { setBusy(null); }
+            }}>Test AI now</Button>}
             {d.openai.set && <Button variant="ghost" onClick={() => save("openai-rm", { openai_api_key: "" }, "OpenAI key removed.")}>Remove</Button>}
           </div>
         </div>

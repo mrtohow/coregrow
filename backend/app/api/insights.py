@@ -93,7 +93,7 @@ def analytics(days: int = 30, db: Session = Depends(get_db), user: User = Depend
            .order_by(func.max(AnalyticsRecord.views).desc()).limit(10).all())
     return {"totals": latest_metrics(db, user.id, days),
             "series": [{"date": str(d), "platform": p, "views": int(v or 0)} for d, p, v in series],
-            "top_posts": [{"title": c.title, "platform": p.platform, "url": p.url, "views": int(v or 0)} for p, c, v in top],
+            "top_posts": [{"post_id": p.id, "title": c.title, "platform": p.platform, "url": p.url, "views": int(v or 0)} for p, c, v in top],
             "connected_accounts": db.query(SocialAccount).filter_by(owner_id=user.id, status="connected").count()}
 
 
@@ -104,6 +104,18 @@ def analytics_sync(db: Session = Depends(get_db), user: User = Depends(require_r
         return {"updated": sync_analytics(db)}
     except Exception as exc:
         raise HTTPException(502, f"Analytics sync failed: {exc}")
+
+
+@router.delete("/analytics/posts/{pid}")
+def clear_post_stats(pid: str, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("owner"))):
+    """Remove one post's stats from Analytics (the next sync brings them back while the post is live)."""
+    p = db.get(PublishedPost, pid)
+    if not p or db.get(ContentItem, p.content_item_id).owner_id != user.id:
+        raise HTTPException(404, "Post not found")
+    n = db.query(AnalyticsRecord).filter_by(owner_id=user.id, published_post_id=p.id).delete()
+    audit(db, request, user.id, "analytics.remove", "published_post", p.id, records=n)
+    db.commit()
+    return {"deleted": n}
 
 
 # --------------------------------------------------------------------------- notifications
@@ -121,6 +133,23 @@ def read_all(db: Session = Depends(get_db), user: User = Depends(current_user)):
     db.query(Notification).filter_by(user_id=user.id, read_at=None).update({"read_at": utcnow()})
     db.commit()
     return {"ok": True}
+
+
+@router.delete("/notifications/{nid}")
+def delete_notification(nid: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    n = db.get(Notification, nid)
+    if not n or n.user_id != user.id:
+        raise HTTPException(404, "Notification not found")
+    db.delete(n)
+    db.commit()
+    return {"deleted": True}
+
+
+@router.delete("/notifications")
+def clear_notifications(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    n = db.query(Notification).filter_by(user_id=user.id).delete()
+    db.commit()
+    return {"deleted": n}
 
 
 # --------------------------------------------------------------------------- brand library

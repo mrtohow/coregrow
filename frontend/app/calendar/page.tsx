@@ -1,7 +1,7 @@
 "use client";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Button, Card, ErrorBox, Input, Label, PageHeader, Select } from "@/components/ui";
+import { Button, Card, DeleteButton, ErrorBox, Input, Label, PageHeader, Select } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 
 const PLAT_COLOR: Record<string, string> = { youtube: "bg-red-500/20 text-red-200", instagram: "bg-pink-500/20 text-pink-200", tiktok: "bg-cyan-500/20 text-cyan-200", linkedin: "bg-sky-500/20 text-sky-200", facebook: "bg-blue-500/20 text-blue-200" };
@@ -44,8 +44,10 @@ export default function CalendarPage() {
                 <div key={d.toISOString()} className={`min-h-[92px] bg-ink-850 p-1.5 ${d.getMonth() !== month.getMonth() ? "opacity-40" : ""}`}>
                   <div className={`mb-1 text-[11px] ${today ? "font-bold text-brand-300" : "text-ink-300"}`}>{d.getDate()}</div>
                   {items.map((x) => (
-                    <div key={x.id} title={x.notes || x.title} className={`mb-1 truncate rounded px-1 py-0.5 text-[10px] ${PLAT_COLOR[x.platform] || "bg-ink-700 text-ink-200"} ${x.status === "cancelled" ? "line-through opacity-50" : ""}`}>
-                      {new Date(x.scheduled_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} {x.title}{x.type === "post" ? ` · ${x.status}` : ""}
+                    <div key={x.id} title={x.notes || x.title} className={`group/item mb-1 flex items-center rounded px-1 py-0.5 text-[10px] ${PLAT_COLOR[x.platform] || "bg-ink-700 text-ink-200"} ${x.status === "cancelled" ? "line-through opacity-50" : ""}`}>
+                      <span className="min-w-0 flex-1 truncate">{new Date(x.scheduled_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} {x.title}{x.type === "post" ? ` · ${x.status}` : ""}</span>
+                      {x.type === "entry" && <button aria-label={`Remove ${x.title}`} title="Remove from calendar" className="ml-0.5 hidden shrink-0 rounded px-0.5 hover:bg-black/30 group-hover/item:block"
+                        onClick={async () => { try { await api(`/calendar/${x.id}`, { method: "DELETE" }); q.reload(); } catch (e: any) { setErr(e.message); } }}>×</button>}
                     </div>
                   ))}
                 </div>
@@ -69,6 +71,20 @@ export default function CalendarPage() {
             }}><Plus className="h-4 w-4" /> Add to calendar</Button>
             <p className="text-[11px] text-ink-400">Planned items are reminders. Actual publishing is scheduled from Publishing after approval.</p>
           </div>
+        </Card>
+        <Card title="This month" className="xl:col-start-2">
+          {!q.data?.entries.length && !q.data?.posts.length && <p className="text-xs text-ink-400">Nothing planned in this view.</p>}
+          <ul className="space-y-1 text-xs">
+            {[...(q.data?.entries || []).map((e: any) => ({ ...e, type: "entry" })), ...(q.data?.posts || []).map((p: any) => ({ ...p, type: "post" }))]
+              .sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at)).map((x) => (
+              <li key={x.type + x.id} className="flex items-center gap-2 rounded-md px-1 py-0.5 hover:bg-ink-800">
+                <span className="w-20 shrink-0 text-ink-400">{new Date(x.scheduled_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} {new Date(x.scheduled_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>
+                <span className="min-w-0 flex-1 truncate" title={x.title}>{x.title}{x.type === "post" ? ` · ${x.platform} post (${x.status})` : ""}</span>
+                <DeleteButton title={x.type === "post" ? "Remove this post from publishing" : "Remove from calendar"} confirm="Remove?"
+                  onDelete={async () => { await api(x.type === "post" ? `/publishing/posts/${x.id}` : `/calendar/${x.id}`, { method: "DELETE" }); q.reload(); }} />
+              </li>
+            ))}
+          </ul>
         </Card>
       </div>
     </>

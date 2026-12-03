@@ -4,7 +4,7 @@ import { Fragment, useState } from "react";
 import { api } from "@/lib/api";
 import { bytes, fps, PROFILE_LABEL } from "@/lib/format";
 import { uploadFile, UploadProgress } from "@/lib/upload";
-import { Badge, Button, ErrorBox, Progress, Select, StatusBadge } from "../ui";
+import { Badge, Button, DeleteButton, ErrorBox, Progress, Select, StatusBadge } from "../ui";
 import { MEDIA_MIME } from "./Timeline";
 
 const SEV = { high: "red", medium: "amber", low: "neutral" } as const;
@@ -81,6 +81,8 @@ function MediaItem({ m, onAdd, onChanged }: { m: any; onAdd: () => void; onChang
         <div className="flex flex-col items-end gap-1">
           {m.status === "ready" && ["video", "audio", "image"].includes(m.kind) && <button aria-label="Add to timeline" onClick={onAdd} className="rounded p-1 text-brand-300 hover:bg-ink-700"><Plus className="h-4 w-4" /></button>}
           {<button aria-label="Details" onClick={() => setOpen(!open)} className="rounded p-1 text-ink-300 hover:bg-ink-700"><ChevronDown className="h-4 w-4" /></button>}
+          <DeleteButton className="p-1" title="Delete this file (only if no timeline uses it)" confirm="Delete file?"
+            onDelete={async () => { await api(`/media/${m.id}`, { method: "DELETE" }); onChanged(); }} />
         </div>
       </div>
       {needsProfile && (

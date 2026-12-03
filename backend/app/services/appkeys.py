@@ -85,9 +85,40 @@ def test_openai(key: str) -> Optional[str]:
     except httpx.HTTPError as exc:
         return f"Couldn't reach OpenAI ({type(exc).__name__}). Check your internet connection."
     if r.status_code == 200:
-        return None
+        return _test_generate(key)
     if r.status_code == 401:
         return "OpenAI rejected this key. Copy it again from platform.openai.com/api-keys."
     if r.status_code == 429:
         return "OpenAI says this account has no credit or hit a limit. Add credit under Billing."
     return f"OpenAI answered {r.status_code}."
+
+
+def _test_generate(key: str) -> Optional[str]:
+    """Listing models works even on an account with no credit; a tiny real request (a few tokens,
+    a fraction of a penny) is the only way to know AI will actually work."""
+    import httpx
+    from app.config import get_settings
+    model = get_settings().openai_model
+    try:
+        r = httpx.post("https://api.openai.com/v1/responses", headers={"Authorization": f"Bearer {key}"},
+                       json={"model": model, "input": "Reply with OK.", "max_output_tokens": 16}, timeout=60)
+    except httpx.HTTPError as exc:
+        return f"Couldn't reach OpenAI ({type(exc).__name__}). Check your internet connection."
+    if r.status_code < 300:
+        return None
+    try:
+        err = r.json().get("error") or {}
+    except ValueError:
+        err = {}
+    code, msg = str(err.get("code") or err.get("type") or ""), str(err.get("message") or "")
+    from app.agents.llm import explain
+    return explain(RuntimeError(f"Error code: {r.status_code} - {code} {msg}"))
+
+
+def test_saved() -> Optional[str]:
+    """Check the key already saved in Settings (after adding credit, for example)."""
+    from app.config import get_settings
+    key = get_settings().openai_api_key
+    if not key:
+        return "No OpenAI key is saved yet."
+    return test_openai(key)

@@ -7,7 +7,7 @@ import pytest
 
 from app.agents import llm, workforce
 from app.db import SessionLocal
-from app.models import AITask, ContentItem, SocialAccount, User
+from app.models import AITask, ContentItem, MediaFile, Notification, SocialAccount, User
 from app.security import CredentialVault
 from tests.conftest import OWNER, make_clip, needs_ffmpeg, upload
 
@@ -498,3 +498,47 @@ def test_colour_wheels_change_the_exported_picture(auth, tmp_path):
     lifted = mean({"wheels": {"lift": {"y": -0.6}}})
     assert all(b < a - 15 for a, b in zip(base, lifted))
     assert auth.post(f"/api/v1/media/{clip['id']}/graded-frame", json={"grade": {"wheels": {"gain": {"r": 3}}}}).status_code == 400
+
+
+def test_every_page_can_delete_its_own_items(auth):
+    # content (research / ideas / posts...)
+    c = auth.post(f"{API}/content", json={"kind": "idea", "title": "Delete me"}).json()
+    assert auth.delete(f"{API}/content/{c['id']}").json() == {"deleted": True}
+    assert auth.get(f"{API}/content/{c['id']}").status_code == 404
+    # a design and its rendered picture
+    d = auth.post(f"{API}/designs", json={"format": "youtube_thumbnail", "headline": "Gone soon"})
+    assert d.status_code == 201, d.text
+    did, mid = d.json()["id"], d.json()["media_file_id"]
+    assert auth.delete(f"{API}/content/{did}").status_code == 200
+    with SessionLocal() as db:
+        assert db.get(MediaFile, mid) is None
+    # approval: removed from the Approval Centre, the content stays as a draft
+    p = auth.post(f"{API}/content", json={"kind": "post", "title": "Needs approval"}).json()
+    auth.post(f"{API}/content/{p['id']}/submit")
+    ap = auth.get(f"{API}/approvals").json()[0]
+    assert auth.delete(f"{API}/approvals/{ap['id']}").status_code == 200
+    assert auth.get(f"{API}/content/{p['id']}").json()["status"] == "draft"
+    assert all(a["id"] != ap["id"] for a in auth.get(f"{API}/approvals?status=all").json())
+    # calendar entry
+    e = auth.post(f"{API}/calendar", json={"title": "Plan", "scheduled_at": "2030-01-01T10:00:00Z"}).json()
+    assert auth.delete(f"{API}/calendar/{e['id']}").status_code == 200
+    # AI task history (finished tasks only)
+    with SessionLocal() as db:
+        owner = db.query(User).filter_by(email=OWNER["email"]).first()
+        t = AITask(owner_id=owner.id, instruction="old", status="running")
+        db.add(t)
+        db.commit()
+        tid = t.id
+    assert auth.delete(f"{API}/ai/tasks/{tid}").status_code == 409
+    with SessionLocal() as db:
+        db.get(AITask, tid).status = "failed"
+        db.commit()
+    assert auth.delete(f"{API}/ai/tasks/{tid}").status_code == 200
+    # notifications: one, then all
+    with SessionLocal() as db:
+        db.add_all([Notification(user_id=owner.id, title="a"), Notification(user_id=owner.id, title="b")])
+        db.commit()
+    items = auth.get(f"{API}/notifications").json()["items"]
+    assert auth.delete(f"{API}/notifications/{items[0]['id']}").status_code == 200
+    auth.delete(f"{API}/notifications")
+    assert auth.get(f"{API}/notifications").json()["items"] == []

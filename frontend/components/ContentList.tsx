@@ -3,7 +3,7 @@ import { ChevronDown, ExternalLink, Send } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { ago } from "@/lib/format";
-import { Badge, Button, Empty, ErrorBox, Input, StatusBadge, Textarea } from "./ui";
+import { Badge, Button, DeleteButton, Empty, ErrorBox, Input, StatusBadge, Textarea } from "./ui";
 
 export function Evidence({ data }: { data: any }) {
   return (
@@ -65,14 +65,18 @@ export function ContentItemCard({ item, onChange }: { item: any; onChange: () =>
 
   return (
     <li className="rounded-xl border border-ink-700 bg-ink-850">
-      <button className="flex w-full items-center gap-3 px-4 py-3 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <Badge tone="blue">{item.kind}</Badge>
-        {item.platform && <Badge>{item.platform}</Badge>}
-        <span className="flex-1 truncate text-sm font-medium">{item.title}</span>
-        <StatusBadge status={item.status} />
-        <span className="hidden text-[11px] text-ink-400 sm:inline">{ago(item.created_at)}</span>
-        <ChevronDown className={`h-4 w-4 text-ink-400 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
+      <div className="flex items-center pr-2">
+        <button className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <Badge tone="blue">{item.kind}</Badge>
+          {item.platform && <Badge>{item.platform}</Badge>}
+          <span className="flex-1 truncate text-sm font-medium">{item.title}</span>
+          <StatusBadge status={item.status} />
+          <span className="hidden text-[11px] text-ink-400 sm:inline">{ago(item.created_at)}</span>
+          <ChevronDown className={`h-4 w-4 text-ink-400 transition-transform ${open ? "rotate-180" : ""}`} />
+        </button>
+        <DeleteButton title={`Delete this ${item.kind}`} confirm={item.status === "published" ? "Delete here? (stays on the platform)" : "Delete?"}
+          onDelete={async () => { await api(`/content/${item.id}`, { method: "DELETE" }); onChange(); }} />
+      </div>
       {open && (
         <div className="space-y-3 border-t border-ink-700 px-4 py-4">
           {item.approval?.owner_notes && <div className="rounded-lg bg-amber-500/10 p-3 text-xs text-amber-200"><b>Your notes:</b> {item.approval.owner_notes}</div>}
