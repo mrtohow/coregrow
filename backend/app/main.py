@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import ai, auth, content, insights, media, projects, system
+from app.api import ai, aiedit, auth, content, insights, media, projects, system
 from app.config import get_settings
 
 structlog.configure(processors=[structlog.processors.TimeStamper(fmt="iso"), structlog.processors.add_log_level,
@@ -68,7 +68,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse({"detail": "Some fields are invalid", "errors": errors}, status_code=422)
 
 
-for r in (auth.router, media.router, projects.router, ai.router, content.router, insights.router, system.router):
+for r in (auth.router, media.router, projects.router, ai.router, aiedit.router, content.router, insights.router, system.router):
     app.include_router(r, prefix=s.api_prefix)
 
 

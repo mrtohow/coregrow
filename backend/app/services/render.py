@@ -385,6 +385,78 @@ def _font_arg(name: str = "Inter") -> str:
     return "font='Sans'"
 
 
+def _ass_col(h: str, alpha: int = 0) -> str:
+    h = h.lstrip("#")
+    return f"&H{alpha:02X}{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+
+
+def _ass_time(t: float) -> str:
+    cs = max(0, int(round(t * 100)))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass_text(t: str) -> str:
+    return t.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", "\\N")
+
+
+def captions_ass(doc: CgProj, W: int, H: int) -> Tuple[str, Optional[str]]:
+    """Captions as an ASS subtitle script in the chosen style (word-by-word presets use each caption's word timings).
+    Returns (script, folder holding the font file or None)."""
+    from app.services import fonts as fonts_svc
+    st = doc.caption_style
+    S = min(W, H) / 1080
+    size = round(st.size * S)
+    align = {"bottom": 2, "center": 5, "top": 8}[st.position]
+    mv = round(H * (0.12 if st.position == "bottom" else 0.1))
+    box = st.preset == "box"
+    karaoke = st.preset == "karaoke"
+    primary = st.highlight if karaoke else st.color
+    secondary = st.color if karaoke else st.highlight
+    style = (f"Style: Cap,{st.font},{size},{_ass_col(primary)},{_ass_col(secondary)},{_ass_col(st.outline)},"
+             f"{_ass_col(st.box_color, 0x40) if box else _ass_col('#000000', 0x80)},-1,0,0,0,100,100,0,0,"
+             f"{3 if box else 1},{max(1, round((10 if box else 3.5) * S))},{0 if box else round(1.5 * S)},{align},"
+             f"{round(60 * S)},{round(60 * S)},{mv},1")
+    head = ("[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\n"
+            f"PlayResX: {W}\nPlayResY: {H}\n\n[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+            "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"{style}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    up = (lambda x: x.upper()) if st.uppercase else (lambda x: x)
+    hi = _ass_col(st.highlight)
+    ev = []
+
+    def line(a: float, b: float, text: str):
+        if b - a > 0.01:
+            ev.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Cap,,0,0,0,,{text}")
+
+    for c in doc.captions:
+        words = [w for w in c.words if w.e > w.s]
+        if st.preset == "classic" or not words:
+            line(c.start, c.end, _ass_text(up(c.text)))
+        elif st.preset == "word":  # one word at a time, popping in
+            for i, w in enumerate(words):
+                b = words[i + 1].s if i + 1 < len(words) else max(w.e, c.end)
+                line(w.s, b, "{\\fscx70\\fscy70\\t(0,90,\\fscx100\\fscy100)}" + _ass_text(up(w.w)))
+        elif karaoke:  # words fill with colour as they are spoken
+            parts, t = [], c.start
+            for w in words:
+                if w.s > t:
+                    parts.append(f"{{\\k{round((w.s - t) * 100)}}}")
+                parts.append(f"{{\\kf{max(1, round((w.e - max(w.s, t)) * 100))}}}{_ass_text(up(w.w))} ")
+                t = max(t, w.e)
+            line(c.start, c.end, "".join(parts).rstrip())
+        else:  # highlight / box: the whole line, the word being spoken in the highlight colour
+            for i, w in enumerate(words):
+                a = c.start if i == 0 else w.s
+                b = words[i + 1].s if i + 1 < len(words) else c.end
+                grow = "" if box else "\\fscx108\\fscy108"
+                txt = " ".join((f"{{\\c{hi}{grow}}}{_ass_text(up(x.w))}{{\\r}}" if j == i else _ass_text(up(x.w)))
+                               for j, x in enumerate(words))
+                line(a, b, txt)
+    found = fonts_svc.resolve(st.font)
+    return head + "\n".join(ev) + "\n", (str(Path(found[0]).parent) if found else None)
+
+
 def _hex_to_ffcolor(h: str) -> str:
     h = h.lstrip("#")
     if len(h) == 8:
@@ -733,9 +805,11 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
         srt_path.write_text(to_srt(doc.captions))
         if e.burn_captions:
             nxt = f"base{n + 1}"
-            fs = max(int(22 * H / 1080 * (1080 / max(W, H) if H > W else 1)), 12)
-            filters.append(f"[{cur}]subtitles=filename='{_esc(str(srt_path))}':original_size={W}x{H}"
-                           f":force_style='FontName=Inter,FontSize={fs},Outline=2,MarginV=40'[{nxt}]")
+            script, fdir = captions_ass(doc, W, H)
+            ass_path = Path(work_dir) / "captions.ass"
+            ass_path.write_text(script, encoding="utf-8")
+            fd = f":fontsdir='{_esc(fdir)}'" if fdir else ""
+            filters.append(f"[{cur}]subtitles=filename='{_esc(str(ass_path))}'{fd}[{nxt}]")
             cur = nxt
             n += 1
 

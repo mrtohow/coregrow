@@ -1,6 +1,6 @@
 "use client";
 import {
-  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, FileText, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -8,13 +8,17 @@ import { API_URL, api, useApi } from "@/lib/api";
 import { filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
   addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
-  allClipIds, deleteClips, duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
+  allClipIds, CaptionStyle, DEFAULT_CAPTION_STYLE, deleteClips, duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
-import { Button, DeleteButton, ErrorBox, Loading, Select, Textarea } from "../ui";
+import { Button, DeleteButton, ErrorBox, Input, Loading, Select, Textarea } from "../ui";
 import { timecode } from "@/lib/format";
 import { ColorPage } from "./ColorPage";
 import { ExportPanel } from "./ExportPanel";
 import { StickersPanel } from "./StickersPanel";
+import { AIEditPanel, CAPTION_PRESETS } from "./AIEditPanel";
+import { TranscriptPanel } from "./TranscriptPanel";
+import { dialogueMedia, Transcript } from "@/lib/aiedit";
+import { getTranscript } from "@/lib/aiedit-api";
 import { EffectsPanel } from "./EffectsPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
@@ -42,6 +46,8 @@ export function Editor({ projectId }: { projectId: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   // several clips selected at once (box select, ⇧/⌘-click, ⌘A); `selected` is the one Effect Controls shows
   const [selection, setSelection] = useState<string[]>([]);
+  // word transcripts per media file (made on demand in the AI edit / Transcript panels, cached on the server)
+  const [transcripts, setTranscripts] = useState<Record<string, Transcript | undefined>>({});
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -221,6 +227,21 @@ export function Editor({ projectId }: { projectId: string }) {
     if (m.kind === "video" && !m.audio?.codec) parts.push("this clip has no audio");
     if (parts.length) setToast(parts.join(" · "));
   }, [media, playhead, audioMode, change]);
+
+  const speechKey = doc ? dialogueMedia(doc).join(",") : "";
+  useEffect(() => {
+    let live = true;
+    for (const id of speechKey ? speechKey.split(",") : []) {
+      if (id in transcripts) continue;
+      getTranscript(id).then((t) => { if (live) setTranscripts((x) => (id in x && x[id] ? x : { ...x, [id]: t || undefined })); });
+    }
+    return () => { live = false; };
+  }, [speechKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onTranscript = (id: string, t: Transcript) => setTranscripts((x) => ({ ...x, [id]: t }));
+  const openTimeline = async (id: string) => {
+    if (dirty && !confirm("Discard unsaved changes?")) return;
+    await project.reload(); setTimelineId(id);
+  };
 
   const liveSel = doc ? selection.filter((id) => findClip(doc, id)) : [];
   const sel = liveSel.length ? liveSel : selected ? [selected] : [];
@@ -476,15 +497,21 @@ export function Editor({ projectId }: { projectId: string }) {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {panel === "media" && <MediaPanel projectId={projectId} uploader={uploader} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />}
               {panel === "ai" && (
-                <div className="space-y-3 p-3 text-xs">
-                  <p className="text-ink-300">The AI analyses every clip (exposure, focus, shake, audio), drops unusable shots and builds an editable timeline. Nothing is final until you say so.</p>
-                  <AutoEditForm busy={agent.busy} media={mediaQ.data || []} onRun={(params) => agent.run("Auto edit", [{ key: "edit", agent: "video_producer", action: "auto_edit", params }], projectId)} />
+                <AIEditPanel doc={doc} media={media} playhead={playhead} transcripts={transcripts} onTranscript={onTranscript} onChange={change} onToast={setToast}
+                  timelineId={timelineId} dirty={dirty} onSave={() => save()} onOpenTimeline={openTimeline}
+                  legacy={<div className="space-y-2">
+                    <h4 className="text-xs font-semibold text-ink-50">Auto edit from all footage</h4>
+                    <p className="text-[10px] text-ink-400">The AI checks every clip (exposure, focus, shake, audio), drops unusable shots and builds a new editable timeline.</p>
+                    <AutoEditForm busy={agent.busy} media={mediaQ.data || []} onRun={(params) => agent.run("Auto edit", [{ key: "edit", agent: "video_producer", action: "auto_edit", params }], projectId)} />
                   <Button size="sm" variant="secondary" className="w-full" loading={agent.busy} onClick={() => agent.run("Footage feedback", [{ key: "fb", agent: "video_producer", action: "footage_feedback", params: {} }], projectId)}>Professional feedback report</Button>
-                  <Button size="sm" variant="secondary" className="w-full" loading={agent.busy} onClick={() => agent.run("Generate captions", [{ key: "cap", agent: "video_producer", action: "captions", params: { timeline_id: timelineId } }], projectId)}><Captions className="h-3.5 w-3.5" /> Generate captions</Button>
                   <ErrorBox error={agent.error} />
                   {agent.taskId && <TaskView taskId={agent.taskId} />}
                   {agent.taskId && <Button size="sm" variant="ghost" onClick={async () => { await project.reload(); if (timelineId) load(timelineId); }}>Refresh timelines</Button>}
-                </div>
+                </div>} />
+              )}
+              {panel === "transcript" && (
+                <TranscriptPanel doc={doc} media={media} playhead={playhead} transcripts={transcripts} onTranscript={onTranscript} onChange={change}
+                  onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onToast={setToast} />
               )}
               {(panel === "effects" || panel === "text") && <EffectsPanel key={panel} mode={panel} doc={doc} selected={selected} playhead={playhead} onChange={change} onSelect={(id) => { setSelected(id); setSelectedTrack(null); }} onToast={setToast} />}
               {panel === "stickers" && <StickersPanel projectId={projectId} media={mediaQ.data || []} onToast={setToast}
@@ -604,8 +631,34 @@ function AutoEditForm({ busy, media, onRun }: { busy: boolean; media: any[]; onR
 function CaptionsPanel({ doc, playhead, onChange }: { doc: Doc; playhead: number; onChange: (d: Doc) => void }) {
   const [text, setText] = useState("");
   const set = (caps: Doc["captions"]) => onChange({ ...doc, captions: [...caps].sort((a, b) => a.start - b.start) });
+  const st = { ...DEFAULT_CAPTION_STYLE, ...(doc.caption_style || {}) };
+  const setSt = (patch: Partial<CaptionStyle>) => onChange({ ...doc, caption_style: { ...st, ...patch } });
   return (
     <div className="space-y-3 p-3 text-xs">
+      <section className="space-y-2 rounded-lg border border-ink-700 p-2.5">
+        <h4 className="text-xs font-semibold text-ink-50">Look</h4>
+        <div className="grid grid-cols-5 gap-1">
+          {CAPTION_PRESETS.map((p) => (
+            <button key={p.id} title={p.hint} onClick={() => setSt({ preset: p.id })}
+              className={`rounded border px-1 py-1.5 text-[10px] ${st.preset === p.id ? "border-brand-400 bg-brand-500/15 text-ink-50" : "border-ink-700 text-ink-300 hover:border-ink-500"}`}>{p.name}</button>
+          ))}
+        </div>
+        {st.preset !== "classic" && !doc.captions.some((c) => c.words?.length) && doc.captions.length > 0 &&
+          <p className="text-[10px] text-amber-300">Word-by-word looks need captions made from the transcript (AI edit → Auto captions). These captions show as whole lines.</p>}
+        <div className="grid grid-cols-2 gap-2 text-[11px] text-ink-300">
+          <label>Size<input type="range" min={24} max={140} value={st.size} onChange={(e) => setSt({ size: Number(e.target.value) })} className="w-full" /></label>
+          <label>Position<Select value={st.position} onChange={(e) => setSt({ position: e.target.value as CaptionStyle["position"] })} className="h-7 py-0 text-[11px]">
+            <option value="bottom">Bottom</option><option value="center">Middle</option><option value="top">Top</option></Select></label>
+          <label className="flex items-center gap-1">Text <input type="color" value={st.color} onChange={(e) => setSt({ color: e.target.value.toUpperCase() })} /></label>
+          <label className="flex items-center gap-1">Highlight <input type="color" value={st.highlight} onChange={(e) => setSt({ highlight: e.target.value.toUpperCase() })} /></label>
+          <label className="flex items-center gap-1">Outline <input type="color" value={st.outline} onChange={(e) => setSt({ outline: e.target.value.toUpperCase() })} /></label>
+          {st.preset === "box" && <label className="flex items-center gap-1">Box <input type="color" value={st.box_color} onChange={(e) => setSt({ box_color: e.target.value.toUpperCase() })} /></label>}
+          <label className="col-span-2">Font<Input value={st.font} onChange={(e) => setSt({ font: e.target.value.slice(0, 100) || "Inter" })} className="h-7 text-[11px]" /></label>
+          <label className="flex items-center gap-1.5"><input type="checkbox" checked={st.uppercase} onChange={(e) => setSt({ uppercase: e.target.checked })} /> CAPITALS</label>
+          <label className="flex items-center gap-1.5" title="Draw the captions into the exported video (a separate .srt file is always saved too)">
+            <input type="checkbox" checked={doc.export.burn_captions} onChange={(e) => onChange({ ...doc, export: { ...doc.export, burn_captions: e.target.checked } })} /> Burn into video</label>
+        </div>
+      </section>
       <Textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Caption text" className="min-h-[60px]" />
       <Button size="sm" disabled={!text.trim()} onClick={() => { set([...doc.captions, { start: Number(playhead.toFixed(2)), end: Number((playhead + 2.5).toFixed(2)), text }]); setText(""); }}>Add at playhead</Button>
       <ul className="space-y-2">
@@ -803,12 +856,13 @@ function ExchangeCard({ timelineId, report, onImport, onClearReport }: { timelin
   );
 }
 
-type PanelId = "media" | "effects" | "text" | "stickers" | "captions" | "ai";
+type PanelId = "media" | "effects" | "text" | "stickers" | "captions" | "transcript" | "ai";
 const PANELS: { id: PanelId; label: string; title: string; hint: string; icon: typeof FolderOpen }[] = [
   { id: "media", label: "Media", title: "Media", hint: "Your footage, music and pictures", icon: FolderOpen },
   { id: "effects", label: "Effects", title: "Effects & transitions", hint: "Transitions, colour looks and video effects", icon: Sparkles },
   { id: "text", label: "Text", title: "Text & titles", hint: "Titles, templates, animations and fonts", icon: Type },
   { id: "stickers", label: "Stickers", title: "Stickers, shapes & emoji", hint: "Call-to-action stickers, shapes and emoji", icon: Smile },
-  { id: "captions", label: "Captions", title: "Captions", hint: "Subtitles for the whole video", icon: Subtitles },
+  { id: "captions", label: "Captions", title: "Captions", hint: "Subtitles for the whole video and how they look", icon: Subtitles },
+  { id: "transcript", label: "Transcript", title: "Transcript · edit by text", hint: "Edit the video by editing its words", icon: FileText },
   { id: "ai", label: "AI edit", title: "AI editor", hint: "Auto edit, footage feedback and AI captions", icon: Wand2 },
 ];

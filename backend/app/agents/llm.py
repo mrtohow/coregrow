@@ -131,3 +131,28 @@ def transcribe(audio_path: str, language: Optional[str] = None) -> List[Dict[str
     return [{"start": float(s.start if hasattr(s, "start") else s["start"]),
              "end": float(s.end if hasattr(s, "end") else s["end"]),
              "text": (s.text if hasattr(s, "text") else s["text"]).strip()} for s in segs]
+
+
+# whisper drops "um"/"uh" unless the prompt shows them: this keeps filler words in the transcript
+_FILLER_PROMPT = "Umm, let me think like, hmm... Okay, uh, here's what I'm, like, thinking. Er, you know, so..."
+
+
+def transcribe_words(audio_path: str, language: Optional[str] = None) -> Dict[str, Any]:
+    """Speech-to-text with word and segment timings (for edit-by-text, filler removal and word captions)."""
+    try:
+        with open(audio_path, "rb") as fh:
+            r = client().audio.transcriptions.create(model="whisper-1", file=fh, response_format="verbose_json",
+                                                     timestamp_granularities=["word", "segment"], prompt=_FILLER_PROMPT,
+                                                     **({"language": language} if language else {}))
+    except AINotConfigured:
+        raise
+    except Exception as exc:
+        raise AIError("Transcription failed: " + explain(exc)) from exc
+
+    def g(o, k):
+        return getattr(o, k) if hasattr(o, k) else o[k]
+    words = [{"w": str(g(w, "word")).strip(), "s": float(g(w, "start")), "e": float(g(w, "end"))}
+             for w in (getattr(r, "words", None) or [])]
+    segs = [{"s": float(g(x, "start")), "e": float(g(x, "end")), "text": str(g(x, "text")).strip()}
+            for x in (getattr(r, "segments", None) or [])]
+    return {"language": getattr(r, "language", None) or language, "words": [w for w in words if w["w"]], "segments": segs}

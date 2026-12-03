@@ -3,7 +3,7 @@ import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { timecode } from "@/lib/format";
 import { titleFrame } from "@/lib/titles";
-import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, srcAt, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
+import { Caption, CaptionStyle, DEFAULT_CAPTION_STYLE, activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, srcAt, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
 
 /**
  * Preview monitor. Every visible picture track is a layer (picture-in-picture, opacity,
@@ -255,15 +255,45 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
         </div>
         {voices.map(({ clip, track }) => <AudioVoice key={clip.id} clip={clip} track={track} m={clip.media_id ? media[clip.media_id] : null} playhead={playhead} playing={playing} />)}
         {texts.map((t) => <TitleView key={t.id} clip={t} playhead={playhead} doc={doc} />)}
-        {doc.captions.filter((c) => playhead >= c.start && playhead < c.end).map((c, i) => (
-          <div key={i} className="pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[3.2cqh] text-white" style={{ textShadow: "0 0 4px #000, 0 0 2px #000" }}>{c.text}</div>
-        ))}
+        {doc.captions.filter((c) => playhead >= c.start && playhead < c.end).map((c, i) => <CaptionView key={i} c={c} st={{ ...DEFAULT_CAPTION_STYLE, ...(doc.caption_style || {}) }} t={playhead} />)}
         <div className="pointer-events-none absolute right-2 top-2 flex gap-1 text-[10px]">
           {proxy && topMedia?.height > proxy.height && <span className="rounded bg-black/60 px-1.5 py-0.5 text-amber-200" title="Preview plays a proxy; the export renders from the original files">Proxy {proxy.height}p · original {topMedia.height}p</span>}
           {layers.length > 1 && <span className="rounded bg-black/60 px-1.5 py-0.5 text-ink-200">{layers.length} layers</span>}
           {adjust.length > 0 && <span className="rounded bg-black/60 px-1.5 py-0.5 text-ink-200">adjustment</span>}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** A caption in the preview, in the same style the export burns in (backend render.captions_ass). */
+function CaptionView({ c, st, t }: { c: Caption; st: CaptionStyle; t: number }) {
+  const u = (px: number) => `calc(${px / 1080} * min(100cqw, 100cqh))`;
+  const up = (x: string) => (st.uppercase ? x.toUpperCase() : x);
+  const words = (c.words || []).filter((w) => w.e > w.s);
+  const cur = words.findIndex((w, i) => t >= (i === 0 ? c.start : w.s) && t < (words[i + 1]?.s ?? c.end));
+  const box = st.preset === "box";
+  const outline = box ? undefined : `0 0 ${u(3)} ${st.outline}, 0 0 ${u(2)} ${st.outline}, ${u(1.5)} ${u(1.5)} ${u(2)} rgba(0,0,0,.6)`;
+  const pos: CSSProperties = st.position === "bottom" ? { bottom: "12%" } : st.position === "top" ? { top: "10%" } : { top: "50%", transform: "translateY(-50%)" };
+  let body: React.ReactNode = up(c.text);
+  if (words.length && st.preset === "word") {
+    const w = words[Math.max(0, cur)];
+    body = <span key={`${c.start}-${cur}`} className="inline-block animate-[cgpop_90ms_ease-out]">{up(w.w)}</span>;
+  } else if (words.length && st.preset === "karaoke") {
+    body = words.map((w, i) => {
+      const p = Math.max(0, Math.min(1, (t - w.s) / Math.max(0.01, w.e - w.s)));
+      return <span key={i} style={{ background: `linear-gradient(90deg, ${st.highlight} ${p * 100}%, ${st.color} ${p * 100}%)`, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent",
+        filter: `drop-shadow(0 0 ${u(2)} ${st.outline})` }}>{up(w.w)}{i < words.length - 1 ? " " : ""}</span>;
+    });
+  } else if (words.length && st.preset !== "classic") {
+    body = words.map((w, i) => (
+      <span key={i} style={i === cur ? { color: st.highlight, display: "inline-block", transform: box ? undefined : "scale(1.08)" } : undefined}>{up(w.w)}{i < words.length - 1 ? " " : ""}</span>
+    ));
+  }
+  return (
+    <div className="pointer-events-none absolute inset-x-[5%] text-center" style={pos}>
+      <span style={{ fontFamily: `"${st.font}", Inter, sans-serif`, fontSize: u(st.size), fontWeight: 700, color: st.color, textShadow: outline, lineHeight: 1.25,
+        ...(box ? { background: `${st.box_color}BF`, padding: `${u(6)} ${u(14)}`, boxDecorationBreak: "clone", WebkitBoxDecorationBreak: "clone" } : {}) }}>{body}</span>
     </div>
   );
 }

@@ -79,7 +79,17 @@ export type Track = {
   group?: string | null; volume: number; role?: "" | "dialogue" | "music" | "sfx"; duck?: boolean; duck_amount_db?: number;
   clips: Clip[]; transitions: Transition[];
 };
-export type Caption = { start: number; end: number; text: string };
+export type CaptionWord = { s: number; e: number; w: string };
+export type Caption = { start: number; end: number; text: string; words?: CaptionWord[] };
+export type CaptionPreset = "classic" | "highlight" | "word" | "box" | "karaoke";
+export type CaptionStyle = {
+  preset: CaptionPreset; font: string; size: number; color: string; highlight: string; outline: string; box_color: string;
+  position: "bottom" | "center" | "top"; uppercase: boolean;
+};
+export const DEFAULT_CAPTION_STYLE: CaptionStyle = {
+  preset: "classic", font: "Inter", size: 56, color: "#FFFFFF", highlight: "#FACC15", outline: "#000000", box_color: "#000000",
+  position: "bottom", uppercase: false,
+};
 export type ExportSettings = {
   resolution: string; width?: number | null; height?: number | null; aspect: string; fps?: string | null; codec: "h264" | "hevc" | "prores";
   prores_profile: string; quality: string; bitrate_mbps?: number | null; audio_codec: string; audio_bitrate_kbps: number;
@@ -91,6 +101,7 @@ export type Doc = {
   format: "cgproj"; format_version: number; project: Record<string, any>;
   timeline: { name: string; width: number; height: number; fps: string; color_space: string; version: number };
   tracks: Track[]; captions: Caption[]; export: ExportSettings; media: Record<string, any>;
+  caption_style?: CaptionStyle;
   markers?: Marker[];
 };
 export type Marker = { t: number; label: string; color: string };
@@ -665,6 +676,7 @@ export function normalise(d: Doc): Doc {
   return {
     ...d,
     markers: d.markers || [],
+    caption_style: { ...DEFAULT_CAPTION_STYLE, ...(d.caption_style || {}) },
     tracks: d.tracks.map((t) => ({
       hidden: false, solo: false, group: null, role: "", duck: false, duck_amount_db: 12, ...t,
       clips: t.clips.map((c) => {
@@ -932,3 +944,59 @@ export function deleteClips(d: Doc, ids: string[], ripple = false): Doc {
 
 /** Ids of every clip on unlocked tracks (⌘A). */
 export const allClipIds = (d: Doc) => d.tracks.filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id));
+
+// ---------------------------------------------------------------- cut time ranges (pauses, filler words, edit by text)
+/** Merge overlapping / touching [a, b] ranges and drop tiny ones. */
+export function mergeRanges(ranges: [number, number][], minLen = 0.02, join = 0.02): [number, number][] {
+  const r = ranges.filter(([a, b]) => b - a >= minLen).map(([a, b]) => [Math.max(0, a), b] as [number, number]).sort((x, y) => x[0] - y[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of r) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1] + join) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/** Remove timeline time ranges from every track and close the gaps (ripple), keeping picture and sound in sync.
+ *  Tracks in `keep` (e.g. a music bed) are left exactly as they are. Locked tracks are not touched.
+ *  Captions and markers inside a range go; later ones move up. */
+export function cutRanges(d: Doc, ranges: [number, number][], keep: string[] = []): Doc {
+  let out = d;
+  const touch = (t: Track) => !keep.includes(t.id) && !t.locked;
+  for (const [a, b] of mergeRanges(ranges).reverse()) {  // latest first, so earlier times don't move under us
+    const len = b - a;
+    // split at both edges
+    for (const at of [a, b]) {
+      for (let guard = 0; guard < 500; guard++) {
+        const hit = out.tracks.filter(touch).flatMap((t) => t.clips).find((c) => c.start + 0.05 < at && at < end(c) - 0.05);
+        if (!hit) break;
+        const next = splitClip(out, hit.id, at);
+        if (next === out) break;
+        out = next;
+      }
+    }
+    const ids = new Set(out.tracks.filter(touch).flatMap((t) => t.clips).filter((c) => {
+      const mid = (c.start + end(c)) / 2;
+      return mid > a && mid < b;
+    }).map((c) => c.id));
+    out = {
+      ...out,
+      tracks: out.tracks.map((t) => !touch(t) ? t : {
+        ...t,
+        clips: t.clips.filter((c) => !ids.has(c.id)).map((c) => (c.start >= b - 0.05 ? { ...c, start: Math.max(0, c.start - len) } : c)),
+        transitions: t.transitions.filter((x) => !ids.has(x.from_clip) && !ids.has(x.to_clip)),
+      }),
+      captions: out.captions.flatMap((c) => {
+        if (c.end <= a) return [c];
+        if (c.start >= b) return [{ ...c, start: c.start - len, end: c.end - len, words: c.words?.map((w) => ({ ...w, s: w.s - len, e: w.e - len })) }];
+        const words = (c.words || []).filter((w) => w.e <= a || w.s >= b).map((w) => (w.s >= b ? { ...w, s: w.s - len, e: w.e - len } : w));
+        const s0 = c.start < a ? c.start : a, e0 = c.end > b ? c.end - len : a;
+        if (e0 - s0 < 0.1 || (c.words?.length && !words.length)) return [];
+        return [{ ...c, start: s0, end: e0, ...(c.words?.length ? { words, text: words.map((w) => w.w).join(" ") } : {}) }];
+      }),
+      markers: (out.markers || []).filter((m) => m.t <= a || m.t >= b).map((m) => (m.t >= b ? { ...m, t: m.t - len } : m)),
+    };
+  }
+  return out;
+}

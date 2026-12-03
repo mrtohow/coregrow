@@ -289,10 +289,30 @@ class TrackDoc(BaseModel):
         return not (self.hidden or (self.muted and self.kind != "audio"))
 
 
+class CaptionWord(BaseModel):
+    s: float = Field(ge=0)  # timeline seconds
+    e: float = Field(ge=0)
+    w: str = Field(max_length=100)
+
+
 class Caption(BaseModel):
     start: float = Field(ge=0)
     end: float = Field(gt=0)
     text: str
+    words: List[CaptionWord] = []  # word timings (auto captions): drive the word-by-word styles
+
+
+class CaptionStyle(BaseModel):
+    """How captions look in the preview and when burned into the export."""
+    preset: Literal["classic", "highlight", "word", "box", "karaoke"] = "classic"
+    font: str = Field("Inter", max_length=100)
+    size: int = Field(56, ge=16, le=200)  # px at 1080p (scaled to the export)
+    color: str = Field("#FFFFFF", pattern=r"^#[0-9A-Fa-f]{6}$")
+    highlight: str = Field("#FACC15", pattern=r"^#[0-9A-Fa-f]{6}$")
+    outline: str = Field("#000000", pattern=r"^#[0-9A-Fa-f]{6}$")
+    box_color: str = Field("#000000", pattern=r"^#[0-9A-Fa-f]{6}$")
+    position: Literal["bottom", "center", "top"] = "bottom"
+    uppercase: bool = False
 
 
 class ExportSettings(BaseModel):
@@ -345,6 +365,7 @@ class CgProj(BaseModel):
     tracks: List[TrackDoc] = []
     captions: List[Caption] = []
     markers: List[Marker] = []
+    caption_style: CaptionStyle = CaptionStyle()
     export: ExportSettings = ExportSettings()
     media: Dict[str, Dict[str, Any]] = {}  # id -> reference info (filename, sha256, resolution...)
 
@@ -384,6 +405,7 @@ def to_document(db: Session, timeline: Timeline) -> CgProj:
         tracks=tracks,
         captions=[Caption(**c) for c in (timeline.captions or [])],
         markers=[Marker(**m) for m in ((timeline.meta or {}).get("markers") or [])],
+        caption_style=CaptionStyle(**((timeline.meta or {}).get("caption_style") or {})),
         export=ExportSettings(**(timeline.export_settings or {})),
     )
     ids = doc.media_ids()
@@ -441,7 +463,8 @@ def apply_document(db: Session, timeline: Timeline, doc: CgProj, owner_id: str, 
     timeline.width, timeline.height, timeline.fps = doc.timeline.width, doc.timeline.height, doc.timeline.fps
     timeline.captions = [c.model_dump() for c in doc.captions]
     timeline.export_settings = doc.export.model_dump()
-    timeline.meta = {**(timeline.meta or {}), "markers": [m.model_dump() for m in sorted(doc.markers, key=lambda m: m.t)]}
+    timeline.meta = {**(timeline.meta or {}), "markers": [m.model_dump() for m in sorted(doc.markers, key=lambda m: m.t)],
+                     "caption_style": doc.caption_style.model_dump()}
     timeline.version = (timeline.version or 0) + 1
 
     id_map: Dict[str, str] = {}
