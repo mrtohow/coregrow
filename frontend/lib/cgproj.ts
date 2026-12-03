@@ -1053,6 +1053,45 @@ export function deleteClips(d: Doc, ids: string[], ripple = false): Doc {
   return out;
 }
 
+/** The empty space on a track around time `t` (between two clips, or before the first one); null on a clip
+ *  or after the last clip. */
+export function gapAt(t: Track, at: number): { start: number; end: number } | null {
+  if (at < 0) return null;
+  let start = 0;
+  for (const c of [...t.clips].sort((a, b) => a.start - b.start)) {
+    if (at < c.start) return c.start - start > 1e-6 ? { start, end: c.start } : null;
+    start = Math.max(start, end(c));
+    if (at < start) return null;  // on a clip
+  }
+  return null;
+}
+
+/**
+ * Ripple-delete an empty space (like Premiere Pro: click the gap, press Delete): everything on that track after
+ * the gap moves earlier by its length, and so does each clip's linked sound/picture on other tracks. Refused
+ * (with the reason) when the track is locked or a linked clip would run into another clip.
+ */
+export function closeGap(d: Doc, trackId: string, start: number, stop: number): { doc: Doc; error?: string } {
+  const track = d.tracks.find((t) => t.id === trackId);
+  const len = stop - start;
+  if (!track || len <= 1e-6) return { doc: d };
+  if (track.locked) return { doc: d, error: `${track.name} is locked` };
+  const later = track.clips.filter((c) => c.start >= stop - 1e-6);
+  if (!later.length) return { doc: d };
+  const moving = new Set(later.flatMap((c) => linkedIds(d, c.id)));
+  for (const t of d.tracks) {
+    const mine = t.clips.filter((c) => moving.has(c.id));
+    if (!mine.length) continue;
+    if (t.locked) return { doc: d, error: `${t.name} is locked` };
+    const ign = [...moving];
+    for (const c of mine) {
+      if (c.start - len < -1e-6 || !fits(t, c.start - len, dur(c), ign))
+        return { doc: d, error: `the linked clip on ${t.name} has no room to move: unlink it (⌘L) or clear the space on ${t.name} first` };
+    }
+  }
+  return { doc: { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (moving.has(c.id) ? { ...c, start: Math.max(0, c.start - len) } : c)) })) } };
+}
+
 /** Ids of every clip on unlocked tracks (⌘A). */
 export const allClipIds = (d: Doc) => d.tracks.filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id));
 

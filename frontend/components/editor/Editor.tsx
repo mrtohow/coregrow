@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, api, useApi } from "@/lib/api";
 import { fileKey, filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
-  addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia, dropMediaGroup, syncGroups,
+  addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia, dropMediaGroup, syncGroups, closeGap, gapAt,
   allClipIds, CaptionStyle, DEFAULT_CAPTION_STYLE, deleteClips, duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, DeleteButton, ErrorBox, Input, Loading, Select, Textarea } from "../ui";
@@ -24,7 +24,7 @@ import { EffectsPanel } from "./EffectsPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
 import { LiveTimecode, Preview } from "./Preview";
-import { Timeline } from "./Timeline";
+import { Gap, Timeline } from "./Timeline";
 import { SyncDialog } from "./SyncDialog";
 
 const HISTORY = 200;
@@ -95,6 +95,7 @@ export function Editor({ projectId }: { projectId: string }) {
   const [importReport, setImportReport] = useState<any | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showSync, setShowSync] = useState(false);
+  const [gap, setGap] = useState<Gap | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [panel, setPanel] = useState<PanelId>("media");
@@ -293,9 +294,22 @@ export function Editor({ projectId }: { projectId: string }) {
 
   const liveSel = doc ? selection.filter((id) => findClip(doc, id)) : [];
   const sel = liveSel.length ? liveSel : selected ? [selected] : [];
-  const selectOne = (id: string | null) => { setSelected(id); setSelection(id ? [id] : []); };
+  const selectOne = (id: string | null) => { setSelected(id); setSelection(id ? [id] : []); if (id) setGap(null); };
+  /** Delete on a selected empty space: close it (everything after it on that track moves up). */
+  const deleteGap = () => {
+    if (!doc || !gap) return;
+    // the timeline may have changed since the click (undo, a drag): use the gap as it is now
+    const tr = doc.tracks.find((t) => t.id === gap.trackId);
+    const now = tr ? gapAt(tr, (gap.start + gap.end) / 2) : null;
+    if (!now) { setGap(null); return; }
+    const r = closeGap(doc, gap.trackId, now.start, now.end);
+    if (r.error) setToast(`Can't close the gap: ${r.error}`);
+    else { change(r.doc); setToast(`Gap closed (${(now.end - now.start).toFixed(2)} s) · ⌘Z to undo`); }
+    setGap(null);
+  };
   const selectMany = (ids: string[]) => {
     setSelection(ids);
+    if (ids.length) setGap(null);
     setSelected(ids.length ? (selected && ids.includes(selected) ? selected : ids[ids.length - 1]) : null);
     if (ids.length) setSelectedTrack(null);
   };
@@ -344,7 +358,8 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (k === "-") setZoom((z) => Math.max(4, z / 1.5));
       else if (k === "\\") fitZoom();
       else if (k === "?") setShowKeys((v) => !v);
-      else if (e.key === "Escape") { setTool("select"); setShowKeys(false); selectOne(null); }
+      else if (e.key === "Escape") { setTool("select"); setShowKeys(false); selectOne(null); setGap(null); }
+      else if ((e.key === "Delete" || e.key === "Backspace") && gap && !sel.length && doc) deleteGap();
       else if ((e.key === "Delete" || e.key === "Backspace") && sel.length && doc) { change(deleteClips(doc, sel, e.shiftKey || e.altKey)); selectOne(null); }
       else if (e.key === "ArrowLeft") setPlayhead(Math.max(0, liveNow() - (e.shiftKey ? 1 : 1 / fpsNum)));
       else if (e.key === "ArrowRight") setPlayhead(liveNow() + (e.shiftKey ? 1 : 1 / fpsNum));
@@ -592,9 +607,9 @@ export function Editor({ projectId }: { projectId: string }) {
             <div role="separator" aria-orientation="horizontal" aria-label="Resize timeline" title="Drag to make the timeline taller or shorter"
               onPointerDown={dragTimelineEdge} onDoubleClick={() => { setTlHeight(null); try { localStorage.removeItem("cg-timeline-height"); } catch {} }}
               className="absolute inset-x-0 -top-1.5 z-30 h-3 cursor-row-resize hover:bg-brand-500/30" />
-            <TimelineTools tool={tool} setTool={setTool} selectedLinked={!!(selected && doc && findClip(doc, selected)?.clip.link)} hasSelection={!!selected}
+            <TimelineTools tool={tool} setTool={setTool} selectedLinked={!!(selected && doc && findClip(doc, selected)?.clip.link)} hasSelection={!!selected || !!gap}
               snapOn={snapOn} onSnap={() => setSnapOn(!snapOn)} onCut={() => cutAtPlayhead(false)} onCutAll={() => cutAtPlayhead(true)} onLink={toggleLink}
-              onRippleDelete={() => { if (doc && sel.length) { change(deleteClips(doc, sel, true)); selectOne(null); } }}
+              onRippleDelete={() => { if (gap && !sel.length) deleteGap(); else if (doc && sel.length) { change(deleteClips(doc, sel, true)); selectOne(null); } }}
               onAdjustment={() => doc && change(addAdjustment(doc, liveNow()))} onTitle={() => doc && change(addText(doc, liveNow()))}
               onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys}
               zoom={zoom} setZoom={setZoom} onFit={fitZoom} rowScale={rowScale} setRowScale={saveScale}
@@ -605,7 +620,8 @@ export function Editor({ projectId }: { projectId: string }) {
               onChange={change} onSelect={(id) => { selectOne(id); if (id) setSelectedTrack(null); }}
               onSelectTrack={(id) => { setSelectedTrack(id); selectOne(null); }}
               onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid, nt) => placeMedia(id, at, tid, nt)}
-              onDropFiles={(dt, at, tid, nt) => { setFileOver(false); dropFiles(dt, at, tid, nt); }} />
+              onDropFiles={(dt, at, tid, nt) => { setFileOver(false); dropFiles(dt, at, tid, nt); }}
+              gap={gap} onSelectGap={setGap} />
             </div>
           </div>
           <div className="col-span-full border-t border-ink-700 p-3 text-xs text-ink-300 lg:hidden">The full editor needs a wider screen. On tablet/mobile you can preview, play and export; use a desktop for detailed editing.</div>
@@ -785,7 +801,7 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
 
 const KEYS: [string, string][] = [
   ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘A", "Select every clip"], ["⇧-click / ⌘-click", "Add or remove a clip from the selection"], ["Drag on empty track space", "Draw a box to select clips"], ["Drag the ruler or red playhead", "Scrub (hold ⇧ to snap)"], ["Esc", "Clear the selection"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
-  ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["S", "Snapping on/off"],
+  ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["Click empty space between clips, then ⌫", "Close that gap"], ["S", "Snapping on/off"],
   ["T", "Add title"], ["M", "Add marker at playhead"], ["⇧M", "Jump to next marker"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
   ["= / -", "Zoom in / out"], ["\\", "Fit the sequence in view"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
 ];

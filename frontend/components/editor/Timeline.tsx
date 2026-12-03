@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Eye, EyeOff, Link2, Lock, Unlock, Volume2, VolumeX } from "lucide-react";
 import { DragEvent, PointerEvent as RPointerEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { Clip, Doc, dur, end, expandSelection, linkedIds, moveClip, moveClips, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
+import { Clip, Doc, dur, end, expandSelection, gapAt, linkedIds, moveClip, moveClips, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
 import { tc } from "@/lib/format";
 import { useLivePlayhead } from "@/lib/playclock";
 
@@ -51,6 +51,7 @@ function Waveform({ clip, mediaId, width, height }: { clip: Clip; mediaId: strin
   return <canvas ref={ref} className="pointer-events-none absolute inset-x-0 bottom-0" style={{ height, width: "100%" }} />;
 }
 
+export type Gap = { trackId: string; start: number; end: number };
 type Props = {
   doc: Doc; media: Record<string, any>; zoom: number; playhead: number; playing?: boolean; selected: string | null; selectedTrack: string | null;
   /** every selected clip (box select, ⇧/⌘-click, ⌘A); `selected` is the one shown in Effect Controls */
@@ -60,6 +61,8 @@ type Props = {
   onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null, newTrack?: boolean) => void;
   /** files dragged in from Finder/Explorer: uploaded, then placed at `at` (on new tracks when `newTrack`) */
   onDropFiles?: (dt: DataTransfer, at: number, trackId: string | null, newTrack: boolean) => void;
+  /** the empty space clicked on a track (Delete closes it) */
+  gap?: Gap | null; onSelectGap?: (g: Gap | null) => void;
   /** track height multiplier (the Track height slider) */
   rowScale?: number;
 };
@@ -68,14 +71,14 @@ type Props = {
 const HKEY = "cg-track-heights";
 const loadHeights = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}"); } catch { return {}; } };
 
-export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, onDropFiles, rowScale = 1 }: Props) {
+export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, onDropFiles, gap = null, onSelectGap, rowScale = 1 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
   const drag = useRef<{ id: string; mode: "move" | "in" | "out"; x0: number; base: Doc; start0: number; group?: string[] } | null>(null);
   // dragging the playhead (ruler or the red line) and drawing a selection box on empty track space
   const scrub = useRef(false);
-  const box = useRef<{ x0: number; y0: number; add: string[]; moved: boolean } | null>(null);
+  const box = useRef<{ x0: number; y0: number; add: string[]; moved: boolean; trackId?: string } | null>(null);
   const [boxRect, setBoxRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const contentXY = (e: { clientX: number; clientY: number }) => {
     const r = ref.current!.getBoundingClientRect();
@@ -90,12 +93,12 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
   }
   // ⇧ while scrubbing snaps the playhead to clip edges and markers
   const snapScrub = (t: number, on: boolean) => (on ? snap(doc, t, 10 / zoom, undefined, (doc.markers || []).map((m) => m.t)) : t);
-  function startBox(e: RPointerEvent) {
+  function startBox(e: RPointerEvent, trackId?: string) {
     if (e.button !== 0) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const add = e.shiftKey || e.metaKey || e.ctrlKey ? selection : [];
     const p0 = contentXY(e);
-    box.current = { x0: p0.x, y0: p0.y, add, moved: false };
+    box.current = { x0: p0.x, y0: p0.y, add, moved: false, trackId };
   }
   function moveBox(e: RPointerEvent) {
     const b = box.current;
@@ -123,9 +126,14 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
     box.current = null;
     setBoxRect(null);
     if (!b.moved) {  // a plain click on empty space: move the playhead there and clear the selection
+      const t = timeAt(e.clientX);
       if (!b.add.length) onSelect(null);
-      onSeek(timeAt(e.clientX));
-    }
+      // between two clips: select that empty space, so Delete closes it (like Premiere Pro)
+      const tr = b.trackId ? doc.tracks.find((x) => x.id === b.trackId) : null;
+      const g = tr && !tr.locked && tool === "select" ? gapAt(tr, t) : null;
+      onSelectGap?.(g && tr ? { trackId: tr.id, ...g } : null);
+      onSeek(t);
+    } else onSelectGap?.(null);
     return true;
   }
   const [dropAt, setDropAt] = useState<{ t: number; track: string | null; newTrack?: boolean } | null>(null);
@@ -313,8 +321,12 @@ export function Timeline({ doc, media, zoom, playhead, playing = false, selected
                 </div>
               </div>
               <div data-lane={t.id} className={clsx("relative flex-1", dim && "opacity-40", dropAt?.track === t.id && "bg-brand-500/10")}
-                onPointerDown={(e) => { if (e.target === e.currentTarget) startBox(e); }}
+                onPointerDown={(e) => { if (e.target === e.currentTarget) startBox(e, t.id); }}
                 onDragOver={(e) => { e.stopPropagation(); laneDragOver(e, t.id); }} onDrop={(e) => laneDrop(e, t.id)}>
+                {gap?.trackId === t.id && (
+                  <div className="pointer-events-none absolute top-1 bottom-1 rounded-md border-2 border-dashed border-white/80 bg-white/15"
+                    style={{ left: gap.start * zoom, width: (gap.end - gap.start) * zoom }} title="Empty space: press Delete to close it" />
+                )}
                 {t.clips.map((c) => {
                   const m = c.media_id ? media[c.media_id] : null;
                   const tr = t.transitions.find((x) => x.from_clip === c.id);

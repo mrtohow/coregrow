@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addMedia, dropMediaGroup, end, findClip, normalise, synchronize, syncGroups, type Doc } from "../lib/cgproj.ts";
+import { addMedia, dropMedia, dropMediaGroup, end, findClip, normalise, synchronize, syncGroups, type Doc } from "../lib/cgproj.ts";
 import { pickSource } from "../lib/proxies.ts";
 
 const empty = (): Doc => normalise({ timeline: { name: "T", width: 1920, height: 1080, fps: "25/1", version: 1 } as any, tracks: [], captions: [],
@@ -68,4 +68,25 @@ test("Toggle Proxies picks the file the monitor plays", () => {
   assert.deepEqual(pickSource(log, false), { src: "P", proxy: true, why: "cant_play" });
   assert.deepEqual(pickSource(ok, false, true), { src: "P", proxy: true, why: "cant_play" });  // original failed here
   assert.deepEqual(pickSource({ proxy_url: null, original_url: "O", original_playable: true }, true), { src: "O", proxy: false, why: "proxy_not_ready" });
+});
+
+test("click an empty space between clips and Delete closes it (linked sound moves too)", async () => {
+  const { gapAt, closeGap } = await import("../lib/cgproj.ts");
+  let d = addMedia(empty(), vid("a", 4), 0);
+  d = dropMedia(d, vid("b", 3), 10, { trackId: d.tracks[0].id });  // V1: a [0-4], gap [4-10], b [10-13]
+  const v1 = d.tracks[0];
+  assert.deepEqual(gapAt(v1, 6), { start: 4, end: 10 });
+  assert.equal(gapAt(v1, 2), null);   // on a clip
+  assert.equal(gapAt(v1, 20), null);  // after the last clip
+  const r = closeGap(d, v1.id, 4, 10);
+  assert.equal(r.error, undefined);
+  const b = r.doc.tracks[0].clips.find((c) => c.media_id === "b")!;
+  assert.equal(b.start, 4);
+  const bSound = r.doc.tracks.find((t) => t.kind === "audio")!.clips.find((c) => c.media_id === "b")!;
+  assert.equal(bSound.start, 4);  // still in sync
+  // the linked sound has no room (something sits in the gap on A1): refused, nothing changes
+  const blocked = dropMedia(d, wav("m", 2), 6, { trackId: d.tracks.find((t) => t.kind === "audio")!.id });
+  const x = closeGap(blocked, v1.id, 4, 10);
+  assert.ok(x.error && /no room/.test(x.error));
+  assert.equal(x.doc, blocked);
 });
