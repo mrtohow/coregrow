@@ -55,9 +55,15 @@ type Props = {
   fpsNum: number; snapOn: boolean; tool?: "select" | "razor"; onRazor?: (clipId: string, t: number) => void;
   onChange: (d: Doc, commit?: boolean) => void; onSelect: (id: string | null) => void; onSelectTrack: (id: string | null) => void;
   onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null) => void;
+  /** track height multiplier (the Track height slider) */
+  rowScale?: number;
 };
 
-export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia }: Props) {
+// heights you drag on single tracks, remembered on this computer
+const HKEY = "cg-track-heights";
+const loadHeights = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}"); } catch { return {}; } };
+
+export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, rowScale = 1 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
@@ -65,6 +71,32 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
   const [dropAt, setDropAt] = useState<{ t: number; track: string | null } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const linkedSel = selected ? linkedIds(doc, selected) : [];
+  const [heights, setHeights] = useState<Record<string, number>>({});
+  useEffect(() => setHeights(loadHeights()), []);
+  const rowH = (t: Track) => Math.round((heights[t.id] || ROW[t.kind]) * rowScale);
+  const resize = useRef<{ id: string; y0: number; h0: number } | null>(null);
+  function startResize(e: RPointerEvent, t: Track) {
+    e.stopPropagation();
+    e.preventDefault();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    resize.current = { id: t.id, y0: e.clientY, h0: heights[t.id] || ROW[t.kind] };
+  }
+  function moveResize(e: RPointerEvent) {
+    const r = resize.current;
+    if (!r) return false;
+    const h = Math.min(240, Math.max(24, r.h0 + (e.clientY - r.y0) / rowScale));
+    setHeights((x) => ({ ...x, [r.id]: Math.round(h) }));
+    return true;
+  }
+  function endResize() {
+    if (!resize.current) return false;
+    resize.current = null;
+    setHeights((x) => { try { localStorage.setItem(HKEY, JSON.stringify(x)); } catch {} return x; });
+    return true;
+  }
+  // like Premiere: picture tracks on top (highest layer first), sound tracks underneath (A1 first)
+  const visualTracks = doc.tracks.filter((t) => t.kind !== "audio").reverse();
+  const audioTracks = doc.tracks.filter((t) => t.kind === "audio");
 
   const timeAt = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect();
@@ -79,6 +111,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
     drag.current = { id, mode, x0: e.clientX, base: doc, start0 };
   }
   function onPointerMove(e: RPointerEvent) {
+    if (moveResize(e)) return;
     const d = drag.current;
     if (!d) return;
     const dt = (e.clientX - d.x0) / zoom;
@@ -94,6 +127,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
     }
   }
   function onPointerUp() {
+    if (endResize()) return;
     if (drag.current) onChange(doc, true);
     drag.current = null;
   }
@@ -135,11 +169,15 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
             ))}
           </div>
         </div>
-        {/* tracks: top of the list = top of the picture (last track), audio below, like an NLE */}
-        {[...doc.tracks].reverse().map((t) => {
+        {/* tracks: picture tracks on top (top of the list = top of the picture), a divider, then audio tracks */}
+        {[...visualTracks, ...audioTracks].map((t, i) => {
+          const firstAudio = t.kind === "audio" && i === visualTracks.length && visualTracks.length > 0;
           const dim = t.hidden || t.muted || (t.kind === "audio" ? anySolo("audio") && !t.solo : anySolo("visual") && !t.solo && t.kind !== "text" && t.kind !== "adjustment");
           return (
-            <div key={t.id} className={clsx("flex border-b border-ink-800", selectedTrack === t.id && "bg-ink-900/60")} style={{ height: ROW[t.kind] }}>
+            <div key={t.id} className={clsx("relative flex border-b border-ink-800", firstAudio && "border-t-4 border-t-ink-600", selectedTrack === t.id && "bg-ink-900/60")} style={{ height: rowH(t) }}>
+              {/* drag the bottom edge of a track to make it taller or shorter */}
+              <div title="Drag to resize this track" onPointerDown={(e) => startResize(e, t)}
+                className="absolute inset-x-0 -bottom-1 z-20 h-2 cursor-row-resize hover:bg-brand-500/40" />
               <div className={clsx("sticky left-0 z-10 flex shrink-0 flex-col justify-center gap-0.5 border-r border-ink-700 bg-ink-900 px-2 text-[11px]",
                 selectedTrack === t.id && "bg-ink-800")} style={{ width: HEAD }} onClick={() => onSelectTrack(t.id)}>
                 <div className="flex items-center gap-1">
@@ -200,7 +238,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
                         // eslint-disable-next-line @next/next/no-img-element
                         <img src={m.thumbnail_url} alt="" className="pointer-events-none absolute inset-y-0 left-0 h-full opacity-40" />
                       )}
-                      {t.kind === "audio" && m && m.has_waveform && <Waveform clip={c} mediaId={m.id} width={w} height={ROW.audio - 22} />}
+                      {t.kind === "audio" && m && m.has_waveform && <Waveform clip={c} mediaId={m.id} width={w} height={Math.max(8, rowH(t) - 22)} />}
                       <div className="pointer-events-none relative flex items-center gap-1 truncate px-2 pt-0.5 font-medium">
                         {c.link && <Link2 className="h-3 w-3 shrink-0 text-white/80" aria-label="linked" />}
                         {sp !== 1 && <span className="rounded bg-black/40 px-1 text-[9px]">{sp}×</span>}

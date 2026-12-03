@@ -1,6 +1,6 @@
 "use client";
 import {
-  ArrowLeft, BetweenHorizontalStart, Clapperboard, FileDown, FolderOpen, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -40,6 +40,32 @@ export function Editor({ projectId }: { projectId: string }) {
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [zoom, setZoom] = useState(40);
+  // timeline size: track height (slider) and panel height (drag the bar above the tools); remembered on this computer
+  const [rowScale, setRowScale] = useState(1);
+  const [tlHeight, setTlHeight] = useState<number | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const tlRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    try {
+      const r = Number(localStorage.getItem("cg-track-scale")); if (r) setRowScale(r);
+      const h = Number(localStorage.getItem("cg-timeline-height")); if (h) setTlHeight(h);
+    } catch {}
+  }, []);
+  const saveScale = (v: number) => { setRowScale(v); try { localStorage.setItem("cg-track-scale", String(v)); } catch {} };
+  function dragTimelineEdge(e: React.PointerEvent) {
+    const grid = gridRef.current;
+    if (!grid) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const box = grid.getBoundingClientRect();
+    let last = tlHeight;
+    const move = (ev: PointerEvent) => { last = Math.round(Math.min(box.height - 160, Math.max(140, box.bottom - ev.clientY))); setTlHeight(last); };
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); try { if (last) localStorage.setItem("cg-timeline-height", String(last)); } catch {} };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  }
+  const fitZoom = () => { if (doc && tlRef.current) setZoom(Math.min(400, Math.max(4, (tlRef.current.clientWidth - 176 - 24) / Math.max(1, docDuration(doc))))); };
   const [snapOn, setSnapOn] = useState(true);
   const [tool, setTool] = useState<"select" | "razor">("select");
   const [showKeys, setShowKeys] = useState(false);
@@ -225,6 +251,7 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (k === "t" && doc) change(addText(doc, playhead));
       else if (k === "=" || k === "+") setZoom((z) => Math.min(400, z * 1.5));
       else if (k === "-") setZoom((z) => Math.max(4, z / 1.5));
+      else if (k === "\\") fitZoom();
       else if (k === "?") setShowKeys((v) => !v);
       else if (e.key === "Escape") { setTool("select"); setShowKeys(false); }
       else if ((e.key === "Delete" || e.key === "Backspace") && selected && doc) { change(deleteClip(doc, selected, e.shiftKey || e.altKey)); setSelected(null); }
@@ -390,7 +417,8 @@ export function Editor({ projectId }: { projectId: string }) {
           </aside>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(200px,40%)] lg:grid-cols-[300px_minmax(0,1fr)_300px]">
+        <div ref={gridRef} className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)_300px]"
+          style={{ gridTemplateRows: `minmax(0,1fr) ${tlHeight ? `${tlHeight}px` : "minmax(200px,40%)"}` }}>
           {/* left panel */}
           <aside className="row-span-1 hidden min-h-0 flex-col border-r border-ink-700 bg-ink-900 lg:flex">
             <div className="flex border-b border-ink-700 text-xs">
@@ -434,14 +462,18 @@ export function Editor({ projectId }: { projectId: string }) {
             <Inspector doc={doc} clipId={selected} trackId={selectedTrack} media={media} luts={luts} playhead={playhead} onChange={(d) => change(d)} onSelectTrack={setSelectedTrack} onLutsChanged={() => brand.reload()} />
           </aside>
           {/* timeline */}
-          <div className="col-span-full flex min-h-0 flex-col border-t border-ink-700">
+          <div className="relative col-span-full flex min-h-0 flex-col border-t border-ink-700">
+            <div role="separator" aria-orientation="horizontal" aria-label="Resize timeline" title="Drag to make the timeline taller or shorter"
+              onPointerDown={dragTimelineEdge} onDoubleClick={() => { setTlHeight(null); try { localStorage.removeItem("cg-timeline-height"); } catch {} }}
+              className="absolute inset-x-0 -top-1.5 z-30 h-3 cursor-row-resize hover:bg-brand-500/30" />
             <TimelineTools tool={tool} setTool={setTool} selectedLinked={!!(selected && doc && findClip(doc, selected)?.clip.link)} hasSelection={!!selected}
               snapOn={snapOn} onSnap={() => setSnapOn(!snapOn)} onCut={() => cutAtPlayhead(false)} onCutAll={() => cutAtPlayhead(true)} onLink={toggleLink}
               onRippleDelete={() => { if (doc && selected) { change(deleteClip(doc, selected, true)); setSelected(null); } }}
               onAdjustment={() => doc && change(addAdjustment(doc, playhead))} onTitle={() => doc && change(addText(doc, playhead))}
-              onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys} />
-            <div className="min-h-0 flex-1">
-            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} fpsNum={fpsNum} snapOn={snapOn}
+              onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys}
+              zoom={zoom} setZoom={setZoom} onFit={fitZoom} rowScale={rowScale} setRowScale={saveScale} />
+            <div ref={tlRef} className="min-h-0 flex-1">
+            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} fpsNum={fpsNum} snapOn={snapOn} rowScale={rowScale}
               tool={tool} onRazor={(id, t) => { if (doc) { change(splitClip(doc, id, t)); setSelected(id); } }}
               onChange={change} onSelect={(id) => { setSelected(id); if (id) setSelectedTrack(null); }}
               onSelectTrack={(id) => { setSelectedTrack(id); setSelected(null); }}
@@ -597,7 +629,7 @@ const KEYS: [string, string][] = [
   ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
   ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["S", "Snapping on/off"],
   ["T", "Add title"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
-  ["= / -", "Zoom in / out"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
+  ["= / -", "Zoom in / out"], ["\\", "Fit the sequence in view"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
 ];
 
 /** Premiere-style tool bar right above the tracks. */
@@ -605,6 +637,7 @@ function TimelineTools(p: {
   tool: "select" | "razor"; setTool: (t: "select" | "razor") => void; selectedLinked: boolean; hasSelection: boolean; snapOn: boolean;
   onSnap: () => void; onCut: () => void; onCutAll: () => void; onLink: () => void; onRippleDelete: () => void; onAdjustment: () => void;
   onTitle: () => void; onZoom: (f: number) => void; showKeys: boolean; setShowKeys: (v: boolean) => void;
+  zoom: number; setZoom: (z: number) => void; onFit: () => void; rowScale: number; setRowScale: (v: number) => void;
 }) {
   const B = ({ on, title, onClick, disabled, children }: { on?: boolean; title: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) => (
     <button title={title} aria-label={title} aria-pressed={on} disabled={disabled} onClick={onClick}
@@ -629,7 +662,15 @@ function TimelineTools(p: {
       <Sep />
       <B on={p.snapOn} title="Snapping (S)" onClick={p.onSnap}><Magnet className="h-3.5 w-3.5" /></B>
       <B title="Zoom out (-)" onClick={() => p.onZoom(1 / 1.5)}><ZoomOut className="h-3.5 w-3.5" /></B>
+      {/* timeline length: zoom is logarithmic so one slider covers seconds to the whole film */}
+      <input type="range" aria-label="Timeline zoom" title="Timeline zoom: drag to stretch or squeeze the timeline" className="w-24"
+        min={Math.log(4)} max={Math.log(400)} step={0.01} value={Math.log(p.zoom)} onChange={(e) => p.setZoom(Math.exp(Number(e.target.value)))} />
       <B title="Zoom in (=)" onClick={() => p.onZoom(1.5)}><ZoomIn className="h-3.5 w-3.5" /></B>
+      <B title="Fit the whole sequence in view (\)" onClick={p.onFit}><Maximize2 className="h-3.5 w-3.5" /> Fit</B>
+      <Sep />
+      <span className="px-1 text-[11px] text-ink-300" title="Make every track taller or shorter. Drag a track's bottom edge to size one track.">Track height</span>
+      <input type="range" aria-label="Track height" className="w-20" min={0.6} max={2.5} step={0.05} value={p.rowScale}
+        onChange={(e) => p.setRowScale(Number(e.target.value))} onDoubleClick={() => p.setRowScale(1)} />
       <div className="ml-auto" />
       <B on={p.showKeys} title="Keyboard shortcuts (?)" onClick={() => p.setShowKeys(!p.showKeys)}><Keyboard className="h-3.5 w-3.5" /> Shortcuts</B>
       {p.showKeys && (
