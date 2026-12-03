@@ -107,6 +107,7 @@ class AppKeysIn(_BM):
     openai_api_key: _Opt[str] = None        # None = leave unchanged, "" = remove
     google_client_id: _Opt[str] = None
     google_client_secret: _Opt[str] = None
+    openai_model: _Opt[str] = None          # gpt-5 | gpt-5-mini | gpt-5-nano
 
 
 @router.get("/system/app-keys")
@@ -126,7 +127,7 @@ def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_d
         raise HTTPException(403, "Keys can only be changed on this computer.")
     values = {}
     try:
-        for field in ("openai_api_key", "google_client_id", "google_client_secret"):
+        for field in ("openai_api_key", "google_client_id", "google_client_secret", "openai_model"):
             v = getattr(body, field)
             if v is not None:
                 values[field] = appkeys.validate(field, v)

@@ -121,6 +121,28 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
             }}>Test AI now</Button>}
             {d.openai.set && <Button variant="ghost" onClick={() => save("openai-rm", { openai_api_key: "" }, "OpenAI key removed.")}>Remove</Button>}
           </div>
+          {d.openai.models && (
+            <div role="radiogroup" aria-label="AI model" className="space-y-1.5 border-t border-ink-700 pt-3">
+              <div className="text-sm font-medium">AI model <span className="text-xs font-normal text-ink-400">— used by AI Command, Research, Content Studio</span></div>
+              {d.openai.models.map((m: any) => {
+                const on = d.openai.model === m.id;
+                return (
+                  <button key={m.id} role="radio" aria-checked={on} disabled={busy === "model"}
+                    onClick={() => !on && save("model", { openai_model: m.id }, `AI model set to ${m.name}. New tasks use it straight away.`)}
+                    className={`flex w-full items-start gap-3 rounded-lg border px-3 py-2 text-left transition ${on ? "border-brand-500 bg-brand-500/10" : "border-ink-700 hover:border-ink-500"}`}>
+                    <span className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${on ? "border-brand-400 bg-brand-400" : "border-ink-500"}`} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-2 text-sm font-medium">{m.name}
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] ${m.tag === "Recommended" ? "bg-emerald-500/15 text-emerald-300" : "bg-ink-700 text-ink-200"}`}>{m.tag}</span>
+                        <span className="text-[11px] font-normal text-ink-400">cost: {m.cost}</span></span>
+                      <span className="block text-[11px] text-ink-300">{m.use}</span>
+                    </span>
+                  </button>
+                );
+              })}
+              <p className="text-[10px] text-ink-400">Prices are set by OpenAI and change over time; check platform.openai.com/pricing. Set a monthly limit under Billing so you're never charged more than you choose.</p>
+            </div>
+          )}
         </div>
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.google.client_id_set && d.google.client_secret_set} /> YouTube (Google OAuth client)</div>

@@ -198,3 +198,11 @@ def test_openai_errors_are_explained_plainly():
     assert "no credit" in no_credit and "Billing" in no_credit and "key itself is fine" in no_credit
     assert "rejected the API key" in explain(RuntimeError("Error code: 401 - invalid_api_key"))
     assert "rate limit" in explain(RuntimeError("Error code: 429 - rate_limit_exceeded"))
+
+
+def test_ai_model_choice_is_limited_to_known_models():
+    from app.services import appkeys
+    assert appkeys.validate("openai_model", "gpt-5-mini") == "gpt-5-mini"
+    assert [m["id"] for m in appkeys.MODELS] == ["gpt-5", "gpt-5-mini", "gpt-5-nano"]
+    with pytest.raises(ValueError):
+        appkeys.validate("openai_model", "gpt-4o; rm -rf /")

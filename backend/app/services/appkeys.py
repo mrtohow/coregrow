@@ -14,7 +14,18 @@ FIELDS = {  # API field -> .env variable, accepted format
     "openai_api_key": ("OPENAI_API_KEY", re.compile(r"^sk-[A-Za-z0-9_\-]{20,300}$")),
     "google_client_id": ("GOOGLE_CLIENT_ID", re.compile(r"^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$")),
     "google_client_secret": ("GOOGLE_CLIENT_SECRET", re.compile(r"^[A-Za-z0-9_\-]{10,200}$")),
+    "openai_model": ("OPENAI_MODEL", re.compile(r"^(gpt-5|gpt-5-mini|gpt-5-nano)$")),
 }
+
+# What the owner can pick in Settings: cost is relative to the main model (OpenAI's prices change; see their pricing page)
+MODELS = [
+    {"id": "gpt-5", "name": "GPT-5", "tag": "Best quality", "cost": "highest",
+     "use": "Deep research with sources, strategy, long scripts. Costs several times more per task."},
+    {"id": "gpt-5-mini", "name": "GPT-5 mini", "tag": "Recommended", "cost": "about 5× cheaper",
+     "use": "Everyday work: ideas, captions, scripts, AI Command. Good research quality."},
+    {"id": "gpt-5-nano", "name": "GPT-5 nano", "tag": "Cheapest", "cost": "about 25× cheaper",
+     "use": "Short captions, hashtags, quick rewrites. Weaker at research and long plans."},
+]
 
 
 def env_file() -> Path:
@@ -33,7 +44,7 @@ def _hint(v: Optional[str]) -> Optional[str]:
 def status() -> Dict:
     s = get_settings()
     return {"editable": editable(),
-            "openai": {"set": bool(s.openai_api_key), "hint": _hint(s.openai_api_key), "model": s.openai_model},
+            "openai": {"set": bool(s.openai_api_key), "hint": _hint(s.openai_api_key), "model": s.openai_model, "models": MODELS},
             "google": {"client_id_set": bool(s.google_client_id), "client_secret_set": bool(s.google_client_secret),
                        "client_id_hint": _hint(s.google_client_id),
                        "redirect_uri": f"{s.public_api_url}{s.api_prefix}/social/youtube/callback"}}
@@ -44,7 +55,8 @@ def validate(field: str, value: str) -> str:
     if value and not FIELDS[field][1].match(value):
         raise ValueError({"openai_api_key": "That doesn't look like an OpenAI key (it starts with sk-).",
                           "google_client_id": "That doesn't look like a Google OAuth client ID (…apps.googleusercontent.com).",
-                          "google_client_secret": "That doesn't look like a Google client secret."}[field])
+                          "google_client_secret": "That doesn't look like a Google client secret.",
+                          "openai_model": "Choose GPT-5, GPT-5 mini or GPT-5 nano."}[field])
     return value
 
 
