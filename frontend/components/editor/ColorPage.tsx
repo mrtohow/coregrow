@@ -8,7 +8,7 @@ import {
 import { PROFILE_LABEL, timecode } from "@/lib/format";
 import { Badge, Button, Select } from "../ui";
 import { LutPicker, Slider } from "./Inspector";
-import { Preview } from "./Preview";
+import { LiveTimecode, Preview } from "./Preview";
 
 const WHEELS: [WheelName, string, string][] = [
   ["lift", "Lift", "shadows"], ["gamma", "Gamma", "midtones"], ["gain", "Gain", "highlights"], ["offset", "Offset", "everything"],
@@ -86,7 +86,7 @@ export function ColorPage(p: {
             <Button size="sm" variant="ghost" onClick={() => go(idx - 1)} disabled={idx <= 0} aria-label="Previous clip (↑)" title="Previous clip (↑)"><ChevronLeft className="h-4 w-4" /></Button>
             <Button size="sm" variant="secondary" onClick={() => p.setPlaying(!p.playing)} aria-label={p.playing ? "Pause" : "Play"}>{p.playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
             <Button size="sm" variant="ghost" onClick={() => go(idx + 1)} disabled={idx < 0 || idx >= strip.length - 1} aria-label="Next clip (↓)" title="Next clip (↓)"><ChevronRight className="h-4 w-4" /></Button>
-            <span className="font-mono text-ink-200">{timecode(playhead, p.fps)}</span>
+            <span className="font-mono text-ink-200"><LiveTimecode playhead={playhead} playing={p.playing} fps={p.fps} /></span>
             <button className={`ml-3 inline-flex items-center gap-1 rounded px-2 py-1 ${bypass ? "bg-amber-600 text-white" : "text-ink-300 hover:bg-ink-700"}`} aria-pressed={bypass}
               title="Before / after: show the picture without this grade" onClick={() => setBypass(!bypass)}><SplitSquareHorizontal className="h-3.5 w-3.5" /> {bypass ? "Before (grade off)" : "Before / after"}</button>
           </div>

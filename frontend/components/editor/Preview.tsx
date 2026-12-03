@@ -2,6 +2,7 @@
 import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { timecode } from "@/lib/format";
+import { playclock, UI_EVERY_MS, useLivePlayhead } from "@/lib/playclock";
 import { titleFrame } from "@/lib/titles";
 import { Caption, CaptionStyle, DEFAULT_CAPTION_STYLE, activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, srcAt, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
 
@@ -87,8 +88,23 @@ function maskStyle(c: Clip): CSSProperties {
   return { WebkitMaskImage: img, maskImage: img, ...(m.shape === "rectangle" && !m.invert ? { WebkitMaskComposite: "source-in", maskComposite: "intersect" } : {}) } as CSSProperties;
 }
 
-/** Keep a media element in sync with the timeline (source time = in + (t - start) × speed). */
+/** Keep a media element in sync with the timeline (source time = in + (t - start) × speed).
+ *  While playing, small drift is corrected by nudging the playback rate (a seek stalls the picture);
+ *  only a large jump seeks. While scrubbing, a seek that arrives while the element is still seeking waits
+ *  for it to finish instead of queueing up behind it. */
 function useSync(ref: React.RefObject<HTMLMediaElement | null>, clip: Clip, playhead: number, playing: boolean, src?: string | null) {
+  const pending = useRef<number | null>(null);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    const done = () => {
+      const p = pending.current;
+      pending.current = null;
+      if (p !== null && Math.abs(v.currentTime - p) > 0.04) v.currentTime = p;
+    };
+    v.addEventListener("seeked", done);
+    return () => v.removeEventListener("seeked", done);
+  }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const v = ref.current;
     if (!v || !src) return;
@@ -96,13 +112,23 @@ function useSync(ref: React.RefObject<HTMLMediaElement | null>, clip: Clip, play
     const sp = at.speed;
     // a frozen or reversed clip cannot simply play: hold it paused and step it to the right frame
     const still = clip.props.freeze || clip.props.reverse;
-    if (!still && Math.abs(v.playbackRate - sp) > 1e-3) v.playbackRate = Math.min(16, Math.max(0.0625, sp));
     const want = clip.props.freeze ? clip.in_point
       : clip.props.reverse ? Math.max(clip.in_point, clip.out_point - at.src)
       : clip.in_point + at.src;
-    if (Math.abs(v.currentTime - want) > (playing && !still ? 0.35 : clip.props.reverse && playing ? 0.12 : 0.04)) v.currentTime = want;
-    if (playing && !still && v.paused) v.play().catch(() => {});
-    if ((!playing || still) && !v.paused) v.pause();
+    const drift = want - v.currentTime;
+    if (playing && !still) {
+      if (Math.abs(drift) > 1 || v.paused) { if (Math.abs(drift) > 0.1) v.currentTime = want; }
+      // catch up (or wait) by up to 15 % instead of jumping
+      const rate = Math.min(16, Math.max(0.0625, sp * (1 + Math.max(-0.15, Math.min(0.15, drift * 0.6)))));
+      if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
+      if (v.paused) v.play().catch(() => {});
+    } else {
+      if (!still && Math.abs(v.playbackRate - sp) > 1e-3) v.playbackRate = Math.min(16, Math.max(0.0625, sp));
+      if (Math.abs(drift) > (clip.props.reverse && playing ? 0.12 : 0.04)) {
+        if (v.seeking) pending.current = want; else v.currentTime = want;
+      }
+      if (!v.paused) v.pause();
+    }
   }, [playhead, playing, clip.id, clip.in_point, clip.out_point, clip.start, clip.props.speed, JSON.stringify(clip.props.ramp || []), clip.props.freeze, clip.props.reverse, src]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
@@ -145,19 +171,28 @@ function VisualLayer({ clip, m, doc, base, playhead, playing, bypass }: { clip: 
 }
 
 function AudioVoice({ clip, track, m, playhead, playing }: { clip: Clip; track: Track; m: any; playhead: number; playing: boolean }) {
-  const ref = useRef<HTMLVideoElement>(null);
+  const ref = useRef<HTMLAudioElement>(null);
   const src = m?.kind === "audio" ? m.audio_url : m?.proxy_url;  // video proxies carry the embedded audio
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
   const vol = p.reverse || p.freeze ? 0 : Math.min(1, Math.max(0, track.volume * kfAt(clip, "volume", playhead - clip.start, p.volume) * Math.pow(10, (p.gain_db || 0) / 20) * fadeGain(clip, playhead)));
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol]);
   if (!src) return null;
-  // a <video> element plays audio-only files too and handles the proxy's AAC track
-  return <video ref={ref} src={src} className="hidden" playsInline preload="auto" />;
+  // an <audio> element plays the proxy's AAC track without decoding its picture a second time
+  return <audio ref={ref} src={src} className="hidden" preload="auto" />;
 }
 
-export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = false, onTogglePlay, fps = 25 }: Props) {
+/** A timecode (or seconds, 2 decimals) that follows playback every frame without redrawing what's around it. */
+export function LiveTimecode({ playhead, playing, fps = 25, seconds = false }: { playhead: number; playing: boolean; fps?: number; seconds?: boolean }) {
+  const t = useLivePlayhead(playhead, playing);
+  return <>{seconds ? t.toFixed(2) : timecode(t, fps)}</>;
+}
+
+export function Preview({ doc, media, playhead: editorPlayhead, playing, onTime, bypassGrade = false, onTogglePlay, fps = 25 }: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const playhead = useLivePlayhead(editorPlayhead, playing);
+  const editorRef = useRef(editorPlayhead);
+  editorRef.current = editorPlayhead;
   const [native, setNative] = useState(false);
   const [pseudo, setPseudo] = useState(false);  // fallback when the system refuses full screen: cover the window
   const full = native || pseudo;
@@ -197,20 +232,34 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
   const topMedia = top?.media_id ? media[top.media_id] : null;
   const proxy = topMedia?.analysis?.proxy;
 
-  // drive the playhead from a clock while playing (covers gaps, images and titles)
+  // drive the playhead from a clock while playing (covers gaps, images and titles). The picture follows the
+  // clock every frame; the rest of the editor hears about it a few times a second.
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
     let last = performance.now();
-    let t = playhead;
+    let sent = last;
+    let t = editorPlayhead;
+    let told = t, before = t;  // the last two times we sent the editor (it may not have caught up with the last)
+    const ours = (v: number) => v === told || v === before;
+    playclock.tick(t);
     const tick = (now: number) => {
-      t += (now - last) / 1000;
+      // a jump made while playing (Go to start, Home, arrows, the position slider, a marker): continue from there
+      if (!ours(editorRef.current)) { t = editorRef.current; before = told = t; sent = now; }
+      else t += (now - last) / 1000;
       last = now;
-      onTime(t);
+      playclock.tick(t);
+      if (now - sent >= UI_EVERY_MS) { sent = now; before = told; told = t; onTime(t); }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      playclock.stop();
+      // stopped by Pause or the end: land exactly where the picture is. Stopped by a click on the timeline
+      // (which also moves the playhead): keep that new position.
+      if (ours(editorRef.current)) onTime(t);
+    };
   }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const aspect = doc.timeline.width / doc.timeline.height;

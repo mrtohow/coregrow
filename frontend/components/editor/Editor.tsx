@@ -12,6 +12,7 @@ import {
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, DeleteButton, ErrorBox, Input, Loading, Select, Textarea } from "../ui";
 import { timecode } from "@/lib/format";
+import { playclock } from "@/lib/playclock";
 import { ColorPage } from "./ColorPage";
 import { ExportPanel } from "./ExportPanel";
 import { StickersPanel } from "./StickersPanel";
@@ -22,7 +23,7 @@ import { getTranscript } from "@/lib/aiedit-api";
 import { EffectsPanel } from "./EffectsPanel";
 import { Inspector } from "./Inspector";
 import { MediaPanel } from "./MediaPanel";
-import { Preview } from "./Preview";
+import { LiveTimecode, Preview } from "./Preview";
 import { Timeline } from "./Timeline";
 
 const HISTORY = 200;
@@ -50,6 +51,8 @@ export function Editor({ projectId }: { projectId: string }) {
   const [transcripts, setTranscripts] = useState<Record<string, Transcript | undefined>>({});
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [playhead, setPlayhead] = useState(0);
+  /** The exact time now: while playing, the editor's playhead lags the clock by up to a quarter second. */
+  const liveNow = () => (playclock.isLive() ? playclock.get() : playhead);
   const [playing, setPlaying] = useState(false);
   const [zoom, setZoom] = useState(40);
   // timeline size: track height (slider) and panel height (drag the bar above the tools); remembered on this computer
@@ -218,7 +221,7 @@ export function Editor({ projectId }: { projectId: string }) {
     if (!m || !cur) return;
     if (m.status !== "ready") { setToast(`${m.filename} is still being analysed — add it when it is ready.`); return; }
     const auto = autoSequence(cur, m);
-    const next = at === null ? addMedia(auto.doc, m, playhead, audioMode) : dropMedia(auto.doc, m, at, { trackId: trackId ?? undefined, audio: audioMode });
+    const next = at === null ? addMedia(auto.doc, m, liveNow(), audioMode) : dropMedia(auto.doc, m, at, { trackId: trackId ?? undefined, audio: audioMode });
     change(next);
     const created = next.tracks.length - cur.tracks.length;
     const parts = [];
@@ -266,7 +269,7 @@ export function Editor({ projectId }: { projectId: string }) {
       if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !mod && doc) {
         e.preventDefault();
         const pts = Array.from(new Set(doc.tracks.flatMap((t) => (t.kind === "audio" && page === "color" ? [] : t.clips.flatMap((c) => [c.start, end(c)]))))).sort((a, b) => a - b);
-        const next = e.key === "ArrowDown" ? pts.find((x) => x > playhead + 1e-3) : [...pts].reverse().find((x) => x < playhead - 1e-3);
+        const next = e.key === "ArrowDown" ? pts.find((x) => x > liveNow() + 1e-3) : [...pts].reverse().find((x) => x < liveNow() - 1e-3);
         if (next !== undefined) { setPlaying(false); setPlayhead(next); if (page === "color") setSelected(null); }
         return;
       }
@@ -276,7 +279,7 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (mod && k === "a" && doc) { e.preventDefault(); const ids = allClipIds(doc); selectMany(ids); setToast(`${ids.length} clip${ids.length === 1 ? "" : "s"} selected · drag any of them to move them all · Del deletes · Esc clears`); }
       else if (mod && k === "c" && sel.length && doc) { e.preventDefault(); setClipboard(copyClips(doc, sel)); setToast(sel.length > 1 ? `Copied ${sel.length} clips` : "Copied"); }
       else if (mod && k === "x" && sel.length && doc) { e.preventDefault(); setClipboard(copyClips(doc, sel)); change(deleteClips(doc, sel)); selectOne(null); }
-      else if (mod && k === "v" && clipboard.length && doc) { e.preventDefault(); change(pasteClips(doc, clipboard, playhead)); }
+      else if (mod && k === "v" && clipboard.length && doc) { e.preventDefault(); change(pasteClips(doc, clipboard, liveNow())); }
       else if (mod && k === "d" && selected && doc) { e.preventDefault(); change(duplicateClip(doc, selected)); }
       else if (mod && k === "l" && selected && doc) { e.preventDefault(); toggleLink(); }
       else if (mod && k === "k" && doc) { e.preventDefault(); cutAtPlayhead(e.shiftKey); }
@@ -285,11 +288,11 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (k === "v") { setTool("select"); }
       else if (k === "c") { setTool("razor"); setToast("Razor: click a clip to cut it (V for selection)"); }
       else if (k === "s" || k === "n") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
-      else if (k === "t" && doc) change(addText(doc, playhead));
-      else if (k === "m" && doc && !e.shiftKey) { change(addMarker(doc, playhead)); setToast("Marker added. Double-click it on the ruler to name it"); }
+      else if (k === "t" && doc) change(addText(doc, liveNow()));
+      else if (k === "m" && doc && !e.shiftKey) { change(addMarker(doc, liveNow())); setToast("Marker added. Double-click it on the ruler to name it"); }
       else if (k === "m" && doc && e.shiftKey) {
         const ms = (doc.markers || []).map((x) => x.t);
-        const next = ms.find((x) => x > playhead + 1e-3) ?? ms[0];
+        const next = ms.find((x) => x > liveNow() + 1e-3) ?? ms[0];
         if (next !== undefined) { setPlaying(false); setPlayhead(next); }
       }
       else if (k === "=" || k === "+") setZoom((z) => Math.min(400, z * 1.5));
@@ -298,8 +301,8 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (k === "?") setShowKeys((v) => !v);
       else if (e.key === "Escape") { setTool("select"); setShowKeys(false); selectOne(null); }
       else if ((e.key === "Delete" || e.key === "Backspace") && sel.length && doc) { change(deleteClips(doc, sel, e.shiftKey || e.altKey)); selectOne(null); }
-      else if (e.key === "ArrowLeft") setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / fpsNum)));
-      else if (e.key === "ArrowRight") setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / fpsNum));
+      else if (e.key === "ArrowLeft") setPlayhead(Math.max(0, liveNow() - (e.shiftKey ? 1 : 1 / fpsNum)));
+      else if (e.key === "ArrowRight") setPlayhead(liveNow() + (e.shiftKey ? 1 : 1 / fpsNum));
       else if (e.key === "Home") setPlayhead(0);
       else if (e.key === "End" && doc) setPlayhead(docDuration(doc));
     };
@@ -318,8 +321,9 @@ export function Editor({ projectId }: { projectId: string }) {
   /** ⌘K cuts the selected clip (and its linked sound) at the playhead; ⇧⌘K or nothing selected cuts every track. */
   function cutAtPlayhead(all = false) {
     if (!doc) return;
-    if (!all && selected) { const f = findClip(doc, selected); if (f && f.clip.start < playhead && playhead < end(f.clip)) { change(splitClip(doc, selected, playhead)); return; } }
-    change(splitAllAt(doc, playhead));
+    const t = liveNow();
+    if (!all && selected) { const f = findClip(doc, selected); if (f && f.clip.start < t && t < end(f.clip)) { change(splitClip(doc, selected, t)); return; } }
+    change(splitAllAt(doc, t));
   }
 
   /** ⌘L: unlink a linked clip, or re-link picture and sound of the same media that start together. */
@@ -406,14 +410,14 @@ export function Editor({ projectId }: { projectId: string }) {
         <div className="mx-1 h-5 w-px bg-ink-700" />
         <Button size="sm" variant="ghost" onClick={undo} disabled={!past.length} title="Undo (⌘Z)"><Undo2 className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)"><Redo2 className="h-4 w-4" /></Button>
-        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(splitClip(doc, selected, playhead))} title="Cut at playhead (⌘K)"><Scissors className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(splitClip(doc, selected, liveNow()))} title="Cut at playhead (⌘K)"><Scissors className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(duplicateClip(doc, selected))} title="Duplicate (⌘D) · copy ⌘C · paste ⌘V"><Copy className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!sel.length} onClick={() => { if (doc && sel.length) { change(deleteClips(doc, sel)); selectOne(null); } }} title="Delete (Del, ⇧Del ripple)"><Trash2 className="h-4 w-4" /></Button>
-        <Button size="sm" variant="ghost" disabled={!doc} onClick={() => doc && change(addText(doc, playhead))} title="Add title"><Type className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!doc} onClick={() => doc && change(addText(doc, liveNow()))} title="Add title"><Type className="h-4 w-4" /></Button>
         <Select className="h-8 !w-auto py-0 text-xs" value="" aria-label="Add track" onChange={(e) => {
           const v = e.target.value;
           if (!doc || !v) return;
-          change(v === "adjustment_clip" ? addAdjustment(doc, playhead) : addTrack(doc, v as any));
+          change(v === "adjustment_clip" ? addAdjustment(doc, liveNow()) : addTrack(doc, v as any));
         }}>
           <option value="">+ Track</option>
           <option value="video">Video track</option><option value="audio">Audio track</option><option value="text">Text / subtitle track</option>
@@ -515,7 +519,7 @@ export function Editor({ projectId }: { projectId: string }) {
               )}
               {(panel === "effects" || panel === "text") && <EffectsPanel key={panel} mode={panel} doc={doc} selected={selected} playhead={playhead} onChange={change} onSelect={(id) => { setSelected(id); setSelectedTrack(null); }} onToast={setToast} />}
               {panel === "stickers" && <StickersPanel projectId={projectId} media={mediaQ.data || []} onToast={setToast}
-                onPlace={(m) => { const cur = docRef.current; if (cur) { change(addOverlay(cur, m, playhead)); mediaQ.reload(); } }} />}
+                onPlace={(m) => { const cur = docRef.current; if (cur) { change(addOverlay(cur, m, liveNow())); mediaQ.reload(); } }} />}
               {panel === "captions" && <CaptionsPanel doc={doc} playhead={playhead} onChange={change} />}
             </div>
             </div>
@@ -526,7 +530,7 @@ export function Editor({ projectId }: { projectId: string }) {
             <div className="flex items-center justify-center gap-3 border-t border-ink-800 bg-ink-900 py-1.5">
               <Button size="sm" variant="ghost" onClick={() => setPlayhead(0)} aria-label="Go to start">|◀</Button>
               <Button size="sm" variant="secondary" onClick={() => setPlaying(!playing)} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
-              <span className="font-mono text-xs text-ink-300">{playhead.toFixed(2)}s / {docDuration(doc).toFixed(2)}s · {doc.timeline.width}×{doc.timeline.height} · {doc.timeline.fps}</span>
+              <span className="font-mono text-xs text-ink-300"><LiveTimecode playhead={playhead} playing={playing} seconds />s / {docDuration(doc).toFixed(2)}s · {doc.timeline.width}×{doc.timeline.height} · {doc.timeline.fps}</span>
             </div>
             {toast && (
               <div role="status" className="absolute bottom-12 left-1/2 z-40 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-lg border border-ink-600 bg-ink-850 px-3 py-2 text-xs text-ink-100 shadow-lg">
@@ -546,11 +550,11 @@ export function Editor({ projectId }: { projectId: string }) {
             <TimelineTools tool={tool} setTool={setTool} selectedLinked={!!(selected && doc && findClip(doc, selected)?.clip.link)} hasSelection={!!selected}
               snapOn={snapOn} onSnap={() => setSnapOn(!snapOn)} onCut={() => cutAtPlayhead(false)} onCutAll={() => cutAtPlayhead(true)} onLink={toggleLink}
               onRippleDelete={() => { if (doc && sel.length) { change(deleteClips(doc, sel, true)); selectOne(null); } }}
-              onAdjustment={() => doc && change(addAdjustment(doc, playhead))} onTitle={() => doc && change(addText(doc, playhead))}
+              onAdjustment={() => doc && change(addAdjustment(doc, liveNow()))} onTitle={() => doc && change(addText(doc, liveNow()))}
               onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys}
               zoom={zoom} setZoom={setZoom} onFit={fitZoom} rowScale={rowScale} setRowScale={saveScale} />
             <div ref={tlRef} className="min-h-0 flex-1">
-            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} selection={sel} onSelectMany={selectMany} fpsNum={fpsNum} snapOn={snapOn} rowScale={rowScale}
+            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} playing={playing} selected={selected} selectedTrack={selectedTrack} selection={sel} onSelectMany={selectMany} fpsNum={fpsNum} snapOn={snapOn} rowScale={rowScale}
               tool={tool} onRazor={(id, t) => { if (doc) { change(splitClip(doc, id, t)); setSelected(id); } }}
               onChange={change} onSelect={(id) => { selectOne(id); if (id) setSelectedTrack(null); }}
               onSelectTrack={(id) => { setSelectedTrack(id); selectOne(null); }}
@@ -812,7 +816,7 @@ function Transport({ doc, playhead, playing, fps, onPlay, onStart }: { doc: Doc;
     <div className="flex items-center justify-center gap-3 border-t border-ink-800 bg-ink-900 py-1.5">
       <Button size="sm" variant="ghost" onClick={onStart} aria-label="Go to start">|◀</Button>
       <Button size="sm" variant="secondary" onClick={onPlay} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</Button>
-      <span className="font-mono text-xs text-ink-300">{timecode(playhead, fps)} / {timecode(docDuration(doc), fps)}</span>
+      <span className="font-mono text-xs text-ink-300"><LiveTimecode playhead={playhead} playing={playing} fps={fps} /> / {timecode(docDuration(doc), fps)}</span>
     </div>
   );
 }

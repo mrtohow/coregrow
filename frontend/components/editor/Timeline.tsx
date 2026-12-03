@@ -1,10 +1,11 @@
 "use client";
 import clsx from "clsx";
 import { Eye, EyeOff, Link2, Lock, Unlock, Volume2, VolumeX } from "lucide-react";
-import { DragEvent, PointerEvent as RPointerEvent, useEffect, useRef, useState } from "react";
+import { DragEvent, PointerEvent as RPointerEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { Clip, Doc, dur, end, expandSelection, linkedIds, moveClip, moveClips, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
 import { tc } from "@/lib/format";
+import { useLivePlayhead } from "@/lib/playclock";
 
 export const MEDIA_MIME = "application/x-coregrow-media";
 const HEAD = 176;
@@ -51,7 +52,7 @@ function Waveform({ clip, mediaId, width, height }: { clip: Clip; mediaId: strin
 }
 
 type Props = {
-  doc: Doc; media: Record<string, any>; zoom: number; playhead: number; selected: string | null; selectedTrack: string | null;
+  doc: Doc; media: Record<string, any>; zoom: number; playhead: number; playing?: boolean; selected: string | null; selectedTrack: string | null;
   /** every selected clip (box select, ⇧/⌘-click, ⌘A); `selected` is the one shown in Effect Controls */
   selection: string[]; onSelectMany: (ids: string[]) => void;
   fpsNum: number; snapOn: boolean; tool?: "select" | "razor"; onRazor?: (clipId: string, t: number) => void;
@@ -65,7 +66,7 @@ type Props = {
 const HKEY = "cg-track-heights";
 const loadHeights = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}"); } catch { return {}; } };
 
-export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, rowScale = 1 }: Props) {
+export function Timeline({ doc, media, zoom, playhead, playing = false, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, rowScale = 1 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
@@ -238,7 +239,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
         {/* ruler */}
         <div className="sticky top-0 z-20 flex h-7 border-b border-ink-700 bg-ink-900" onPointerDown={startScrub}
           title="Click or drag to move the playhead (hold ⇧ to snap to clip edges and markers)">
-          <div className="sticky left-0 z-10 shrink-0 border-r border-ink-700 bg-ink-900 px-2 py-1.5 font-mono text-[10px] text-brand-300" style={{ width: HEAD }}>{tc(playhead, fpsNum)}</div>
+          <div className="sticky left-0 z-10 shrink-0 border-r border-ink-700 bg-ink-900 px-2 py-1.5 font-mono text-[10px] text-brand-300" style={{ width: HEAD }}><LiveTime playhead={playhead} playing={playing} fps={fpsNum} /></div>
           <div className="relative flex-1 cursor-col-resize">
             {ticks.map((s) => (
               <div key={s} className="absolute top-0 h-full border-l border-ink-600 pl-1 font-mono text-[10px] text-ink-400" style={{ left: s * zoom }}>{tc(s, fpsNum).slice(0, -3)}</div>
@@ -375,15 +376,26 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
         {boxRect && <div className="pointer-events-none absolute z-40 rounded-sm border border-brand-300 bg-brand-400/15"
           style={{ left: boxRect.x, top: boxRect.y, width: boxRect.w, height: boxRect.h }} />}
         {/* playhead: drag its head or the line itself */}
-        <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-red-500" style={{ left: HEAD + playhead * zoom }}>
+        <LiveLine playhead={playhead} playing={playing} zoom={zoom}>
           <div className="pointer-events-auto absolute -left-2 top-0 flex h-7 w-4 cursor-ew-resize justify-center" onPointerDown={startScrub} title="Drag to move the playhead">
             <div className="mt-0.5 h-3.5 w-3 rounded-b-[3px] bg-red-500 shadow" style={{ clipPath: "polygon(0 0,100% 0,100% 60%,50% 100%,0 60%)" }} />
           </div>
           {tool === "select" && <div className="pointer-events-auto absolute -left-[2px] top-7 bottom-0 w-[5px] cursor-ew-resize" onPointerDown={startScrub} />}
-        </div>
+        </LiveLine>
       </div>
     </div>
   );
+}
+
+/** The red line and the ruler's timecode follow the playback clock every frame on their own, so the rest of
+ *  the timeline doesn't redraw while playing. */
+function LiveLine({ playhead, playing, zoom, children }: { playhead: number; playing: boolean; zoom: number; children: ReactNode }) {
+  const t = useLivePlayhead(playhead, playing);
+  return <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-red-500" style={{ left: HEAD + t * zoom }}>{children}</div>;
+}
+
+function LiveTime({ playhead, playing, fps }: { playhead: number; playing: boolean; fps: number }) {
+  return <>{tc(useLivePlayhead(playhead, playing), fps)}</>;
 }
 
 const VISUAL_KIND = (k: Track["kind"]) => k === "video" || k === "graphics";
