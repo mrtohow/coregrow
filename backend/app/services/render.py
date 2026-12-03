@@ -85,7 +85,13 @@ def clip_scale(clip: ClipDoc, src_w: int, src_h: int, out_w: int, out_h: int) ->
         s = max(out_w / src_w, out_h / src_h)
     else:
         s = min(out_w / src_w, out_h / src_h)
-    return s * t.scale
+    return s * max_scale(clip)
+
+
+def max_scale(clip: ClipDoc) -> float:
+    """The largest size the clip reaches (its scale, or its biggest scale keyframe)."""
+    ks = clip.props.keyframes.get("scale") or []
+    return max([clip.props.transform.scale] + [k.v for k in ks if k.v > 0]) if ks else clip.props.transform.scale
 
 
 def bitrate_mbps(codec: str, w: int, h: int, fps: float, quality: str, prores_profile: str = "hq") -> float:
@@ -206,7 +212,8 @@ def can_passthrough(doc: CgProj, w: int, h: int, fps: str) -> bool:
     m = doc.media.get(c.media_id or "", {})
     p = c.props
     untouched = (p.opacity == 1 and not p.fade_in and not p.fade_out and not c.effects and not p.keyframes
-                 and p.speed == 1 and p.mask is None
+                 and p.speed == 1 and p.mask is None and not p.freeze and not p.reverse and not p.transform.rotation
+                 and doc.export.loudness == "off"
                  and p.transform.scale == 1 and p.transform.x == 0 and p.transform.y == 0
                  and p.grade.model_dump(exclude={"input_profile"}) == color_grade_zero()
                  and m.get("color_profile") not in color.LOG_PROFILES)
@@ -246,8 +253,85 @@ def _kf_expr(kfs: List[Dict[str, float]], var: str = "t", default: float = 0.0) 
     return f"if(lt({var},{pts[0][0]}),{pts[0][1]},{expr})"
 
 
+# ---- transitions: where the incoming clip enters from and the outgoing one leaves to (multiples of the frame)
+_DIRS = {"left": (1, 0), "right": (-1, 0), "up": (0, 1), "down": (0, -1)}
+
+
+def _tr_kind(tr) -> Tuple[str, str]:
+    kind, _, d = tr.type.partition("_")
+    return kind, d
+
+
+def _smooth(u: str) -> str:
+    return f"(3*pow(clip({u},0,1),2)-2*pow(clip({u},0,1),3))"
+
+
+def _ease_out(u: str) -> str:
+    return f"(1-pow(1-clip({u},0,1),3))"
+
+
+def transition_motion(tr_in, tr_out, start: float, end: float, W: int, H: int) -> Tuple[List[str], List[str]]:
+    """Extra overlay x/y terms (timeline time t) for slides, pushes and whips."""
+    xs: List[str] = []
+    ys: List[str] = []
+    if tr_in is not None:
+        kind, d = _tr_kind(tr_in)
+        if kind in ("slide", "push", "whip") and d in _DIRS:
+            u = f"(t-{start:.6f})/{tr_in.duration:.4f}"
+            e = _ease_out(u) if kind == "slide" else _smooth(u)
+            dx, dy = _DIRS[d]
+            if dx:
+                xs.append(f"{dx * W}*(1-{e})")
+            if dy:
+                ys.append(f"{dy * H}*(1-{e})")
+    if tr_out is not None:
+        kind, d = _tr_kind(tr_out)
+        if kind in ("push", "whip") and d in _DIRS:
+            u = f"(t-{end - tr_out.duration:.6f})/{tr_out.duration:.4f}"
+            e = _smooth(u)
+            dx, dy = _DIRS[d]
+            if dx:
+                xs.append(f"{-dx * W}*{e}")
+            if dy:
+                ys.append(f"{-dy * H}*{e}")
+    return xs, ys
+
+
+def transition_reveal(tr_in) -> Optional[str]:
+    """Alpha expression (geq, local time T) for wipes and the circle; None for other transitions."""
+    if tr_in is None:
+        return None
+    kind, d = _tr_kind(tr_in)
+    p = f"clip(T/{tr_in.duration:.4f},0,1)"
+    cond = {"wipe_left": f"gte(X,W*(1-{p}))", "wipe_right": f"lte(X,W*{p})", "wipe_up": f"gte(Y,H*(1-{p}))",
+            "wipe_down": f"lte(Y,H*{p})", "circle_open": f"lte(hypot(X-W/2,Y-H/2),{p}*hypot(W,H)/2)"}.get(tr_in.type)
+    if not cond:
+        return None
+    return (f"geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if({cond},alpha(X,Y),0)'"
+            f":enable='lt(t,{tr_in.duration:.4f})'")
+
+
+def _opacity_cmds(kfs: List[Dict[str, float]], label: str, fps: float, path: Path) -> str:
+    """Opacity keyframes as timed commands to colorchannelmixer (its alpha cannot take an expression)."""
+    pts = sorted(((k["t"], min(1.0, max(0.0, k["v"]))) for k in kfs), key=lambda p: p[0])
+    lines = [f"0.0 {label} aa {pts[0][1]:.4f};"]
+    step = 1.0 / max(fps, 1.0)
+    for (t0, v0), (t1, v1) in zip(pts, pts[1:]):
+        n = max(1, int((t1 - t0) / step))
+        for i in range(n + 1):
+            tt = t0 + (t1 - t0) * i / n
+            lines.append(f"{tt:.4f} {label} aa {v0 + (v1 - v0) * i / n:.4f};")
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
 def _effect_filter(e, work_dir: str, lut_paths: Dict[str, str]) -> Optional[str]:
     p = e.params or {}
+    if e.type == "chroma_key":
+        col = str(p.get("color") or "#00B140").lstrip("#")[:6]
+        sim = min(0.6, max(0.01, float(p.get("similarity", 0.15))))
+        blend = min(0.5, max(0.0, float(p.get("blend", 0.05))))
+        return f"format=yuva444p,chromakey=color=0x{col}:similarity={sim:.3f}:blend={blend:.3f}"
     if e.type == "blur":
         return f"gblur=sigma={float(p.get('amount', 4))}"
     if e.type == "sharpen":
@@ -336,10 +420,20 @@ def make_mask(mask, w: int, h: int, path: str) -> str:
     return path
 
 
+LOUDNESS_TARGETS = {"youtube": -14, "podcast": -16, "broadcast": -23}
+
+
+def _loudness(target: str) -> str:
+    """Even out the whole mix to a platform's loudness (LUFS) with a -1 dB true-peak ceiling."""
+    if target not in LOUDNESS_TARGETS:
+        return ""
+    return f",loudnorm=I={LOUDNESS_TARGETS[target]}:TP=-1:LRA=11,aresample=48000"
+
+
 def audio_filters(c: ClipDoc, track_volume: float) -> List[str]:
     """Per-clip audio chain (timeline-relative time after atempo)."""
     p = c.props
-    chain = _atempo(p.speed)
+    chain = (["areverse"] if p.reverse else []) + _atempo(p.speed)
     if p.noise_reduction > 0:
         chain.append(f"afftdn=nr={6 + p.noise_reduction * 0.3:.1f}:nf=-50:tn=1")
     if p.eq.low:
@@ -507,7 +601,15 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
             is_image = m.get("kind") == "image"
             idx = add_input(media_paths[c.media_id], c, is_image)
             speed = 1.0 if is_image else c.props.speed
-            chain = [f"[{idx}:v:0]setpts=(PTS-STARTPTS)/{speed:.6f}", f"fps={fps}"]
+            freeze = c.props.freeze and not is_image
+            if freeze:  # hold the first frame for the clip's length
+                nf = max(1, int(round(c.duration * float(Fraction(fps)))) + 1)
+                chain = [f"[{idx}:v:0]trim=end_frame=1", "setpts=PTS-STARTPTS", f"loop=loop={nf}:size=1:start=0",
+                         f"setpts=N/({fps})/TB", f"fps={fps}"]
+            elif c.props.reverse and not is_image:
+                chain = [f"[{idx}:v:0]reverse", f"setpts=(PTS-STARTPTS)/{speed:.6f}", f"fps={fps}"]
+            else:
+                chain = [f"[{idx}:v:0]setpts=(PTS-STARTPTS)/{speed:.6f}", f"fps={fps}"]
             profile = c.props.grade.input_profile or m.get("color_profile") or "unknown"
             chain += colour_chain(c.props.grade, profile, work_dir, lut_paths, lut_inputs)
             for eff in c.effects:
@@ -518,7 +620,7 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
             t = c.props.transform
             sw, sh = m["width"], m["height"]
             sc = clip_scale(c, sw, sh, W, H)
-            tw, th = (_even(W * t.scale), _even(H * t.scale)) if t.fit == "stretch" else (_even(sw * sc), _even(sh * sc))
+            tw, th = (_even(W * max_scale(c)), _even(H * max_scale(c))) if t.fit == "stretch" else (_even(sw * sc), _even(sh * sc))
             chain.append(f"scale={tw}:{th}:flags={upscale_flags if sc > 1 else 'lanczos'}")
             chain.append("format=yuva444p10le")
             if c.props.mask is not None:
@@ -529,32 +631,63 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
                 filters.append(",".join(chain) + f"[pre{n}]")
                 filters.append(f"[{midx}:v:0]format=gray,setpts=PTS-STARTPTS[mask{n}]")
                 chain = [f"[pre{n}][mask{n}]alphamerge"]
-            if c.props.opacity < 1:
+            kop = c.props.keyframes.get("opacity")
+            if kop:
+                lbl = f"colorchannelmixer@op{n}"
+                cmd = _opacity_cmds([k.model_dump() for k in kop], lbl, float(Fraction(fps)), Path(work_dir) / f"opacity{n}.cmd")
+                chain += [f"sendcmd=f='{_esc(cmd)}'", f"{lbl}=aa={c.props.opacity:.4f}"]
+            elif c.props.opacity < 1:
                 chain.append(f"colorchannelmixer=aa={c.props.opacity:.4f}")
+            tr_in = tin.get(c.id)
+            tr_out = tout.get(c.id)
+            reveal = transition_reveal(tr_in)
+            if reveal:
+                chain.append(reveal)
+            for tr, at_start in ((tr_in, True), (tr_out, False)):
+                if tr is not None and _tr_kind(tr)[0] == "whip":  # motion blur while it moves
+                    w0 = 0 if at_start else max(c.duration - tr.duration, 0)
+                    horiz = _tr_kind(tr)[1] in ("left", "right")
+                    chain.append(f"avgblur=sizeX={40 if horiz else 1}:sizeY={1 if horiz else 40}"
+                                 f":enable='between(t,{w0:.4f},{w0 + tr.duration:.4f})'")
             fade_in = c.props.fade_in
             fade_out = c.props.fade_out
             dur = c.duration
             if c.id in tin:
                 tr = tin[c.id]
-                if tr.type == "crossfade":
+                if tr.type in ("crossfade", "zoom_in"):
                     chain.append(f"fade=t=in:st=0:d={tr.duration:.4f}:alpha=1")
-                else:
+                elif tr.type in ("dip_to_black", "dip_to_white"):
                     colr = "black" if tr.type == "dip_to_black" else "white"
                     chain.append(f"fade=t=in:st=0:d={tr.duration / 2:.4f}:color={colr}")
             elif fade_in:
                 chain.append(f"fade=t=in:st=0:d={fade_in:.4f}:alpha=1")
-            if c.id in tout and tout[c.id].type != "crossfade":
+            if c.id in tout and tout[c.id].type in ("dip_to_black", "dip_to_white"):
                 tr = tout[c.id]
                 colr = "black" if tr.type == "dip_to_black" else "white"
                 chain.append(f"fade=t=out:st={max(dur - tr.duration / 2, 0):.4f}:d={tr.duration / 2:.4f}:color={colr}")
             elif fade_out and c.id not in tout:
                 chain.append(f"fade=t=out:st={max(dur - fade_out, 0):.4f}:d={fade_out:.4f}:alpha=1")
+            # rotation (fixed-size canvas so the corners never clip), then size keyframes / zoom transition
+            krot = c.props.keyframes.get("rotation")
+            if krot or t.rotation:
+                ang = _kf_expr([k.model_dump() for k in krot], "t", t.rotation) if krot else f"{t.rotation}"
+                chain.append(f"rotate=a='({ang})*PI/180':ow='hypot(iw,ih)':oh=ow:fillcolor=none")
+            ksc = c.props.keyframes.get("scale")
+            zoom_out_tr = tr_out is not None and tr_out.type == "zoom_in"
+            if ksc or zoom_out_tr:
+                f_expr = f"({_kf_expr([k.model_dump() for k in ksc], 't', t.scale)})/{max_scale(c):.5f}" if ksc else "1"
+                if zoom_out_tr:
+                    f_expr += f"*(1+0.4*{_smooth(f'(t-{max(dur - tr_out.duration, 0):.6f})/{tr_out.duration:.4f}')})"
+                chain.append(f"scale=w='max(2,trunc(iw*{f_expr}/2)*2)':h='max(2,trunc(ih*{f_expr}/2)*2)':eval=frame")
             chain.append(f"setpts=PTS+{c.start:.6f}/TB")
             filters.append(",".join(chain) + f"[c{n}]")
             kx = c.props.keyframes.get("x")
             ky = c.props.keyframes.get("y")
             xe = _kf_expr([k.model_dump() for k in kx], f"(t-{c.start:.6f})", t.x) if kx else f"{t.x}"
             ye = _kf_expr([k.model_dump() for k in ky], f"(t-{c.start:.6f})", t.y) if ky else f"{t.y}"
+            mx, my = transition_motion(tr_in, tr_out, c.start, c.end, W, H)
+            xe = "+".join([f"({xe})"] + [f"({m})" for m in mx])
+            ye = "+".join([f"({ye})"] + [f"({m})" for m in my])
             nxt = f"base{n + 1}"
             filters.append(
                 f"[{cur}][c{n}]overlay=x='(W-w)/2+{xe}':y='(H-h)/2+{ye}':eof_action=pass:eval=frame:format=yuv444p10"
@@ -617,7 +750,7 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
     final += buses["other"]
     if final:
         filters.append(f"{''.join(final)}amix=inputs={len(final)}:normalize=0:dropout_transition=0,"
-                       f"apad,atrim=0:{D:.6f},alimiter=limit=0.977:level=false[aout]")
+                       f"apad,atrim=0:{D:.6f},alimiter=limit=0.977:level=false{_loudness(e.loudness)}[aout]")
     else:
         filters.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{D:.6f}[aout]")
 

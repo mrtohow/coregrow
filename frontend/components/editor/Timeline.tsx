@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Eye, EyeOff, Link2, Lock, Unlock, Volume2, VolumeX } from "lucide-react";
 import { DragEvent, PointerEvent as RPointerEvent, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { Clip, Doc, dur, end, linkedIds, moveClip, snap, speedOf, Track, trimClip, updateGroup } from "@/lib/cgproj";
+import { Clip, Doc, dur, end, linkedIds, moveClip, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
 import { tc } from "@/lib/format";
 
 export const MEDIA_MIME = "application/x-coregrow-media";
@@ -70,6 +70,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
   const drag = useRef<{ id: string; mode: "move" | "in" | "out"; x0: number; base: Doc; start0: number } | null>(null);
   const [dropAt, setDropAt] = useState<{ t: number; track: string | null } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [markerEdit, setMarkerEdit] = useState<number | null>(null);
   const linkedSel = selected ? linkedIds(doc, selected) : [];
   const [heights, setHeights] = useState<Record<string, number>>({});
   useEffect(() => setHeights(loadHeights()), []);
@@ -117,13 +118,13 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
     const dt = (e.clientX - d.x0) / zoom;
     if (d.mode === "move") {
       const raw = d.start0 + dt;
-      const s = snapOn ? snap(d.base, raw, 8 / zoom, linkedIds(d.base, d.id), [playhead]) : raw;
+      const s = snapOn ? snap(d.base, raw, 8 / zoom, linkedIds(d.base, d.id), [playhead, ...(d.base.markers || []).map((x) => x.t)]) : raw;
       const el = document.elementsFromPoint(e.clientX, e.clientY).find((x) => (x as HTMLElement).dataset?.lane) as HTMLElement | undefined;
       onChange(moveClip(d.base, d.id, s, el?.dataset.lane), false);
     } else {
       const f = d.base.tracks.flatMap((t) => t.clips).find((c) => c.id === d.id)!;
       const m = f.media_id ? media[f.media_id] : null;
-      onChange(trimClip(d.base, d.id, d.mode, dt, m?.kind === "image" ? null : m?.duration_s), false);
+      onChange(trimClip(d.base, d.id, d.mode, dt, m?.kind === "image" || f.props.freeze ? null : m?.duration_s), false);
     }
   }
   function onPointerUp() {
@@ -166,6 +167,20 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
           <div className="relative flex-1 cursor-col-resize">
             {ticks.map((s) => (
               <div key={s} className="absolute top-0 h-full border-l border-ink-600 pl-1 font-mono text-[10px] text-ink-400" style={{ left: s * zoom }}>{tc(s, fpsNum).slice(0, -3)}</div>
+            ))}
+            {(doc.markers || []).map((mk, i) => (
+              <div key={i} className="absolute top-0 z-10 flex h-full items-start" style={{ left: mk.t * zoom - 5 }}
+                title={`${mk.label || "Marker"} · ${tc(mk.t, fpsNum)}\nClick: go there · Double-click: name · Right-click: change colour · ⌥-click: delete`}
+                onPointerDown={(e) => { e.stopPropagation(); if (e.altKey) onChange(removeMarker(doc, i)); else onSeek(mk.t); }}
+                onDoubleClick={(e) => { e.stopPropagation(); setMarkerEdit(i); }}
+                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onChange(updateMarker(doc, i, { color: MARKER_COLOURS[(MARKER_COLOURS.indexOf(mk.color) + 1) % MARKER_COLOURS.length] })); }}>
+                <div className="h-3 w-2.5 cursor-pointer rounded-b-sm" style={{ background: mk.color }} />
+                {markerEdit === i ? (
+                  <input autoFocus defaultValue={mk.label} className="ml-1 h-5 w-28 rounded border border-ink-600 bg-ink-850 px-1 text-[10px]" onPointerDown={(e) => e.stopPropagation()}
+                    onBlur={(e) => { onChange(updateMarker(doc, i, { label: e.target.value })); setMarkerEdit(null); }}
+                    onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" || e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
+                ) : mk.label ? <span className="ml-0.5 whitespace-nowrap rounded bg-ink-900/80 px-1 text-[10px]" style={{ color: mk.color }}>{mk.label}</span> : null}
+              </div>
             ))}
           </div>
         </div>
@@ -276,6 +291,10 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
         )}
         {/* drop position */}
         {dropAt && <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-0.5 bg-brand-400" style={{ left: HEAD + dropAt.t * zoom }} />}
+        {/* markers: a faint line down through the tracks */}
+        {(doc.markers || []).map((mk, i) => (
+          <div key={i} className="pointer-events-none absolute top-7 bottom-0 z-20 w-px opacity-40" style={{ left: HEAD + mk.t * zoom, background: mk.color }} />
+        ))}
         {/* playhead */}
         <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-red-500" style={{ left: HEAD + playhead * zoom }}>
           <div className="absolute -left-1.5 top-0 h-3 w-3 rotate-45 bg-red-500" />

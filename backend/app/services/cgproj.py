@@ -17,8 +17,13 @@ from sqlalchemy.orm import Session
 from app.models import Effect, MediaFile, Project, Timeline, TimelineClip, TimelineTrack, TimelineVersion, Transition
 
 FORMAT_VERSION = 2  # v2: graphics/adjustment tracks, solo/hide/groups, linked A/V, speed, audio FX, masks
-EFFECT_TYPES = {"blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "lut", "speed_ramp_note"}
-TRANSITION_TYPES = {"crossfade", "dip_to_black", "dip_to_white"}
+EFFECT_TYPES = {"blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "lut", "speed_ramp_note", "chroma_key"}
+TRANSITION_TYPES = {"crossfade", "dip_to_black", "dip_to_white",
+                    "slide_left", "slide_right", "slide_up", "slide_down", "push_left", "push_right", "push_up", "push_down",
+                    "wipe_left", "wipe_right", "wipe_up", "wipe_down", "circle_open", "zoom_in", "whip_left", "whip_right"}
+# transitions where the next clip starts early and plays over the end of this one (all but the dips)
+OVERLAP_TRANSITIONS = TRANSITION_TYPES - {"dip_to_black", "dip_to_white"}
+KEYFRAME_PROPS = ("volume", "x", "y", "scale", "rotation", "opacity")
 
 
 class Keyframe(BaseModel):
@@ -61,6 +66,7 @@ class Transform(BaseModel):
     x: float = 0.0  # pixels offset from centre in output space
     y: float = 0.0
     scale: float = Field(1.0, gt=0, le=8)
+    rotation: float = Field(0.0, ge=-3600, le=3600)  # degrees, clockwise
     fit: Literal["fit", "fill", "stretch"] = "fit"  # fit = letterbox/pillarbox, fill = crop to fill frame, stretch = distort to the frame
 
 
@@ -135,7 +141,9 @@ class ClipProps(BaseModel):
     fade_out: float = Field(0, ge=0)
     transform: Transform = Transform()
     grade: Grade = Grade()
-    keyframes: Dict[str, List[Keyframe]] = {}  # volume | x | y
+    keyframes: Dict[str, List[Keyframe]] = {}  # volume | x | y | scale | rotation | opacity
+    freeze: bool = False  # hold the frame at in_point for the clip's length
+    reverse: bool = False  # play the clip backwards
     text: Optional[str] = None
     style: TextStyle = TextStyle()
     label: Optional[str] = None
@@ -169,7 +177,7 @@ class ClipDoc(BaseModel):
         if self.out_point <= self.in_point:
             raise ValueError("Clip out point must be after in point")
         for k in self.props.keyframes:
-            if k not in ("volume", "x", "y"):
+            if k not in KEYFRAME_PROPS:
                 raise ValueError(f"Keyframes are not supported for '{k}'")
         return self
 
@@ -248,6 +256,7 @@ class ExportSettings(BaseModel):
     audio_bitrate_kbps: int = Field(320, ge=96, le=512)
     allow_upscale: bool = False  # must be explicit; output is then labelled "upscaled"
     burn_captions: bool = False
+    loudness: Literal["off", "youtube", "podcast", "broadcast"] = "off"  # -14 / -16 / -23 LUFS
     gpu: Optional[bool] = None
 
 
@@ -269,6 +278,12 @@ class TimelineDoc(BaseModel):
         return v
 
 
+class Marker(BaseModel):
+    t: float = Field(ge=0)
+    label: str = Field("", max_length=200)
+    color: str = Field("#FACC15", pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
 class CgProj(BaseModel):
     format: Literal["cgproj"] = "cgproj"
     format_version: int = FORMAT_VERSION
@@ -276,6 +291,7 @@ class CgProj(BaseModel):
     timeline: TimelineDoc = TimelineDoc()
     tracks: List[TrackDoc] = []
     captions: List[Caption] = []
+    markers: List[Marker] = []
     export: ExportSettings = ExportSettings()
     media: Dict[str, Dict[str, Any]] = {}  # id -> reference info (filename, sha256, resolution...)
 
@@ -314,6 +330,7 @@ def to_document(db: Session, timeline: Timeline) -> CgProj:
                              color_space=timeline.color_space, version=timeline.version),
         tracks=tracks,
         captions=[Caption(**c) for c in (timeline.captions or [])],
+        markers=[Marker(**m) for m in ((timeline.meta or {}).get("markers") or [])],
         export=ExportSettings(**(timeline.export_settings or {})),
     )
     ids = doc.media_ids()
@@ -346,7 +363,7 @@ def validate_media(db: Session, doc: CgProj, owner_id: str) -> Dict[str, MediaFi
             if not c.media_id:
                 continue
             m = found[c.media_id]
-            if m.duration_s and m.kind in ("video", "audio", "render") and c.out_point > m.duration_s + 0.05:
+            if m.duration_s and m.kind in ("video", "audio", "render") and not c.props.freeze and c.out_point > m.duration_s + 0.05:
                 raise ValueError(f"Clip trims past the end of '{m.filename}' ({m.duration_s:.2f}s)")
             if t.kind == "audio" and m.kind not in ("video", "audio", "render"):
                 raise ValueError(f"'{m.filename}' has no audio")
@@ -371,6 +388,7 @@ def apply_document(db: Session, timeline: Timeline, doc: CgProj, owner_id: str, 
     timeline.width, timeline.height, timeline.fps = doc.timeline.width, doc.timeline.height, doc.timeline.fps
     timeline.captions = [c.model_dump() for c in doc.captions]
     timeline.export_settings = doc.export.model_dump()
+    timeline.meta = {**(timeline.meta or {}), "markers": [m.model_dump() for m in sorted(doc.markers, key=lambda m: m.t)]}
     timeline.version = (timeline.version or 0) + 1
 
     id_map: Dict[str, str] = {}

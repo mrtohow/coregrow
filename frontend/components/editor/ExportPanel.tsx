@@ -89,6 +89,14 @@ export function ExportPanel({ doc, timelineId, projectId, dirty, onClose, onSave
               <option value="aac">AAC 320 kbps</option><option value="pcm">PCM 24-bit (lossless)</option>
             </Select>
           </div>
+          <div className="col-span-2"><Label hint="evens out the whole mix">Sound level</Label>
+            <Select value={ex.loudness || "off"} onChange={(e) => set("loudness", e.target.value)}>
+              <option value="off">As mixed (no change)</option>
+              <option value="youtube">YouTube, TikTok, Instagram, Spotify (−14 LUFS)</option>
+              <option value="podcast">Podcast, Apple (−16 LUFS)</option>
+              <option value="broadcast">TV broadcast (−23 LUFS, EBU R128)</option>
+            </Select>
+          </div>
           <div className="col-span-2 space-y-2 pt-1 text-xs">
             <label className="flex items-center gap-2"><input type="checkbox" checked={ex.burn_captions} onChange={(e) => set("burn_captions", e.target.checked)} /> Burn captions into the picture (an .srt is always produced)</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={ex.gpu !== false} onChange={(e) => set("gpu", e.target.checked)} /> Use hardware (GPU) encoding when available — verified on this machine, software fallback if it fails</label>

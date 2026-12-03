@@ -1,6 +1,6 @@
 "use client";
 import { ReactNode, useState } from "react";
-import { addText, Clip, Doc, findClip, setTransition, TitleStyle, toggleTransition, updateClip } from "@/lib/cgproj";
+import { addText, Clip, Doc, findClip, setTransition, TitleStyle, toggleTransition, TRANSITION_LIST, updateClip } from "@/lib/cgproj";
 import { ANIMS_IN, ANIMS_OUT, styleOf, TEMPLATES, TITLE_DEFAULTS, TitleTemplate } from "@/lib/titles";
 import { useFonts } from "./TitleControls";
 import { Slider } from "./Inspector";
@@ -9,11 +9,7 @@ import { Slider } from "./Inspector";
  *  Text: title templates, text animations, fonts and title colours.
  *  Pick a clip on the timeline, then click an item here; fine-tune it in Effect Controls on the right. */
 
-const TRANSITIONS: [string, string, string][] = [
-  ["crossfade", "Cross dissolve", "The first clip melts into the next"],
-  ["dip_to_black", "Dip to black", "Fades out to black, then in"],
-  ["dip_to_white", "Dip to white", "Flashes through white"],
-];
+const TRANSITIONS = TRANSITION_LIST;
 
 // colour looks: added on top of the clip's grade (wheels, LUT and input profile are kept)
 const LOOKS: [string, Record<string, number>, string][] = [
@@ -31,8 +27,9 @@ const SWATCHES = ["#FFFFFF", "#000000", "#1688FF", "#FACC15", "#F97316", "#EF444
 
 const VIDEO_FX: [string, string][] = [
   ["blur", "Blur"], ["sharpen", "Sharpen"], ["vignette", "Vignette"], ["grain", "Film grain"],
-  ["black_white", "Black & white"], ["denoise", "Noise reduction"], ["stabilise", "Stabilise"],
+  ["black_white", "Black & white"], ["denoise", "Noise reduction"], ["stabilise", "Stabilise"], ["chroma_key", "Green screen"],
 ];
+const FX_DEFAULTS: Record<string, Record<string, any>> = { chroma_key: { color: "#00B140", similarity: 0.15, blend: 0.05 } };
 
 function Group({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -106,12 +103,10 @@ export function EffectsPanel({ mode = "effects", doc, selected, playhead, onChan
 
       {mode === "effects" && <>
       <Group title="Video transitions" hint="Goes between the selected clip and the next one.">
-        <div className="grid gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
           {TRANSITIONS.map(([type, name, tip]) => (
             <button key={type} title={tip} onClick={() => transition(type)}
-              className={`${btn} ${current?.type === type ? "border-brand-500 text-brand-300" : ""}`}>
-              {name}<span className="block text-[10px] text-ink-400">{tip}</span>
-            </button>
+              className={`${btn} ${current?.type === type ? "border-brand-500 text-brand-300" : ""}`}>{name}</button>
           ))}
         </div>
         <Slider label="Duration" value={dur} min={0.2} max={3} step={0.1} unit="s" reset={0.8} onChange={setDur} />
@@ -185,8 +180,8 @@ export function EffectsPanel({ mode = "effects", doc, selected, playhead, onChan
             <button key={type} className={btn} onClick={() => {
               if (!isPicture) return onToast("Select a video clip on the timeline first");
               if (clip!.effects.some((e) => e.type === type)) return onToast(`${name} is already on this clip`);
-              set((c) => ({ ...c, effects: [...c.effects, { type, params: {}, enabled: true }] }));
-              onToast(`${name} added`);
+              set((c) => ({ ...c, effects: [...c.effects, { type, params: { ...(FX_DEFAULTS[type] || {}) }, enabled: true }] }));
+              onToast(type === "chroma_key" ? "Green screen added. Pick the colour to remove in Effect Controls" : `${name} added`);
             }}>{name}</button>
           ))}
         </div>

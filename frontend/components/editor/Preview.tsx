@@ -3,7 +3,7 @@ import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { timecode } from "@/lib/format";
 import { titleFrame } from "@/lib/titles";
-import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, speedOf, Track, wheelChannels } from "@/lib/cgproj";
+import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, kfAt, speedOf, Track, transitionLook, wheelChannels } from "@/lib/cgproj";
 
 /**
  * Preview monitor. Every visible picture track is a layer (picture-in-picture, opacity,
@@ -39,6 +39,28 @@ export function GradeDefs({ clip }: { clip: Clip }) {
   );
 }
 
+/** Green / blue screen, roughly: transparency from how much the key colour's channel beats the other two.
+ *  The export uses FFmpeg's proper chroma keyer, so edges there are cleaner. */
+function keyOf(c: Clip) {
+  return c.effects.find((e) => e.enabled && e.type === "chroma_key") || null;
+}
+export function KeyDefs({ clip }: { clip: Clip }) {
+  const e = keyOf(clip);
+  if (!e) return null;
+  const hex = String(e.params.color || "#00B140").replace("#", "");
+  const rgb = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) || 0);
+  const dom = rgb.indexOf(Math.max(...rgb));
+  const k = 0.6 / Math.max(0.03, Number(e.params.similarity ?? 0.15));
+  const row = [k, k, k].map((v, i) => (i === dom ? -2 * v : v));
+  return (
+    <svg width="0" height="0" className="absolute" aria-hidden>
+      <filter id={`cg-key-${clip.id}`} colorInterpolationFilters="sRGB">
+        <feColorMatrix type="matrix" values={`1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  ${row.join(" ")} 0 1`} />
+      </filter>
+    </svg>
+  );
+}
+
 export function gradeFilter(c: Clip): string {
   const g = c.props.grade;
   return [
@@ -49,6 +71,7 @@ export function gradeFilter(c: Clip): string {
     g.temperature > 0 ? `sepia(${(g.temperature / 400).toFixed(3)})` : "",
     c.effects.some((e) => e.enabled && e.type === "black_white") ? "grayscale(1)" : "",
     c.effects.some((e) => e.enabled && e.type === "blur") ? "blur(3px)" : "",
+    keyOf(c) ? `url(#cg-key-${c.id})` : "",
   ].filter(Boolean).join(" ");
 }
 
@@ -70,12 +93,16 @@ function useSync(ref: React.RefObject<HTMLMediaElement | null>, clip: Clip, play
     const v = ref.current;
     if (!v || !src) return;
     const sp = speedOf(clip);
-    if (Math.abs(v.playbackRate - sp) > 1e-3) v.playbackRate = Math.min(16, Math.max(0.0625, sp));
-    const want = clip.in_point + (playhead - clip.start) * sp;
-    if (Math.abs(v.currentTime - want) > (playing ? 0.35 : 0.04)) v.currentTime = want;
-    if (playing && v.paused) v.play().catch(() => {});
-    if (!playing && !v.paused) v.pause();
-  }, [playhead, playing, clip.id, clip.in_point, clip.start, clip.props.speed, src]); // eslint-disable-line react-hooks/exhaustive-deps
+    // a frozen or reversed clip cannot simply play: hold it paused and step it to the right frame
+    const still = clip.props.freeze || clip.props.reverse;
+    if (!still && Math.abs(v.playbackRate - sp) > 1e-3) v.playbackRate = Math.min(16, Math.max(0.0625, sp));
+    const want = clip.props.freeze ? clip.in_point
+      : clip.props.reverse ? Math.max(clip.in_point, clip.out_point - (playhead - clip.start) * sp)
+      : clip.in_point + (playhead - clip.start) * sp;
+    if (Math.abs(v.currentTime - want) > (playing && !still ? 0.35 : clip.props.reverse && playing ? 0.12 : 0.04)) v.currentTime = want;
+    if (playing && !still && v.paused) v.play().catch(() => {});
+    if ((!playing || still) && !v.paused) v.pause();
+  }, [playhead, playing, clip.id, clip.in_point, clip.out_point, clip.start, clip.props.speed, clip.props.freeze, clip.props.reverse, src]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 function fadeGain(c: Clip, t: number) {
@@ -91,15 +118,23 @@ function VisualLayer({ clip, m, doc, base, playhead, playing, bypass }: { clip: 
   const src = m?.kind === "image" ? null : m?.proxy_url;
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
+  const rel = playhead - clip.start;
+  const track = doc.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  const look = track ? transitionLook(track, clip, playhead) : { opacity: 1, dx: 0, dy: 0, zoom: 1, blur: 0, clipPath: undefined };
+  const x = kfAt(clip, "x", rel, p.transform.x), y = kfAt(clip, "y", rel, p.transform.y);
+  const scale = kfAt(clip, "scale", rel, p.transform.scale) * look.zoom;
+  const rot = kfAt(clip, "rotation", rel, p.transform.rotation || 0);
+  const opacity = Math.min(1, Math.max(0, kfAt(clip, "opacity", rel, p.opacity))) * look.opacity;
   // The grade filter and opacity go on a wrapper, not on the <video> itself: on macOS a filtered video element
   // can be drawn as a hardware overlay that skips the filter's input and shows only its colour offset (a flat tint).
-  const outer: CSSProperties = { filter: bypass ? undefined : gradeFilter(clip) || undefined, opacity: p.opacity * (base ? 1 : fadeGain(clip, playhead)) };
+  const filter = [bypass ? "" : gradeFilter(clip), look.blur ? `blur(${look.blur}px)` : ""].filter(Boolean).join(" ");
+  const outer: CSSProperties = { filter: filter || undefined, opacity: opacity * (base ? 1 : fadeGain(clip, playhead)), clipPath: look.clipPath };
   const style: CSSProperties = {
     objectFit: p.transform.fit === "fill" ? "cover" : p.transform.fit === "stretch" ? "fill" : "contain",
-    transform: `translate(${(p.transform.x / doc.timeline.width) * 100}%, ${(p.transform.y / doc.timeline.height) * 100}%) scale(${p.transform.scale})`,
+    transform: `translate(${(x / doc.timeline.width + look.dx) * 100}%, ${(y / doc.timeline.height + look.dy) * 100}%) rotate(${rot}deg) scale(${scale})`,
     ...maskStyle(clip),
   };
-  const gammaDef = <GradeDefs clip={clip} />;
+  const gammaDef = <><GradeDefs clip={clip} /><KeyDefs clip={clip} /></>;
   if (src) return <>{gammaDef}<div className="absolute inset-0" style={outer}><video ref={ref} src={src} className="absolute inset-0 h-full w-full" muted playsInline preload="auto" style={style} /></div></>;
   if (m?.kind === "image" && m.thumbnail_url) {
     // eslint-disable-next-line @next/next/no-img-element
@@ -113,7 +148,7 @@ function AudioVoice({ clip, track, m, playhead, playing }: { clip: Clip; track: 
   const src = m?.kind === "audio" ? m.audio_url : m?.proxy_url;  // video proxies carry the embedded audio
   useSync(ref, clip, playhead, playing, src);
   const p = clip.props;
-  const vol = Math.min(1, Math.max(0, track.volume * p.volume * Math.pow(10, (p.gain_db || 0) / 20) * fadeGain(clip, playhead)));
+  const vol = p.reverse || p.freeze ? 0 : Math.min(1, Math.max(0, track.volume * kfAt(clip, "volume", playhead - clip.start, p.volume) * Math.pow(10, (p.gain_db || 0) / 20) * fadeGain(clip, playhead)));
   useEffect(() => { if (ref.current) ref.current.volume = vol; }, [vol]);
   if (!src) return null;
   // a <video> element plays audio-only files too and handles the proxy's AAC track

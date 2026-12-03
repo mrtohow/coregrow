@@ -117,6 +117,24 @@ def test_video_pipeline_4k_render_and_cgproj(auth, tmp_path):
     v2 = saved.json()["document"]
     assert v2["tracks"][0]["clips"][0]["id"] == "11111111-1111-1111-1111-111111111111"  # ids stable across saves
 
+    # markers, rotation and the newer keyframes are saved and read back
+    v2["markers"] = [{"t": 1.5, "label": "Hook", "color": "#EF4444"}]
+    c0 = v2["tracks"][0]["clips"][0]["props"]
+    c0["transform"]["rotation"] = 12
+    c0["keyframes"] = {"rotation": [{"t": 0, "v": 0}, {"t": 1, "v": 30}], "opacity": [{"t": 0, "v": 0.5}]}
+    r3 = auth.put(f"{API}/timelines/{tl['id']}", json={"document": v2, "base_version": v2["timeline"]["version"]})
+    assert r3.status_code == 200, r3.text
+    v3 = auth.get(f"{API}/timelines/{tl['id']}").json()["document"]
+    assert v3["markers"] == [{"t": 1.5, "label": "Hook", "color": "#EF4444"}]
+    assert v3["tracks"][0]["clips"][0]["props"]["transform"]["rotation"] == 12
+    assert set(v3["tracks"][0]["clips"][0]["props"]["keyframes"]) == {"rotation", "opacity"}
+    v3["tracks"][0]["clips"][0]["props"]["transform"]["rotation"] = 0
+    v3["tracks"][0]["clips"][0]["props"]["keyframes"] = {}
+    v3["tracks"][0]["clips"][0]["props"]["keyframes"]["spin"] = [{"t": 0, "v": 1}]
+    assert auth.put(f"{API}/timelines/{tl['id']}", json={"document": v3, "base_version": v3["timeline"]["version"]}).status_code == 422
+    del v3["tracks"][0]["clips"][0]["props"]["keyframes"]["spin"]
+    assert auth.put(f"{API}/timelines/{tl['id']}", json={"document": v3, "base_version": v3["timeline"]["version"]}).status_code == 200
+
     plan = auth.post(f"{API}/timelines/{tl['id']}/render-plan", json={"export": {"resolution": "3840x2160"}}).json()
     assert plan["ok"] and plan["plan"]["native_4k"] and plan["plan"]["estimated_size_bytes"] > 0
 

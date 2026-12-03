@@ -8,8 +8,7 @@ import { API_URL, api, useApi } from "@/lib/api";
 import { filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
   addAdjustment, addMedia, addText, addTrack, AudioMode, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
-  duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink,
-} from "@/lib/cgproj";
+  duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, DeleteButton, ErrorBox, Loading, Select, Textarea } from "../ui";
 import { timecode } from "@/lib/format";
@@ -253,6 +252,12 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (k === "c") { setTool("razor"); setToast("Razor: click a clip to cut it (V for selection)"); }
       else if (k === "s" || k === "n") { setSnapOn((v) => !v); setToast(`Snapping ${snapOn ? "off" : "on"}`); }
       else if (k === "t" && doc) change(addText(doc, playhead));
+      else if (k === "m" && doc && !e.shiftKey) { change(addMarker(doc, playhead)); setToast("Marker added. Double-click it on the ruler to name it"); }
+      else if (k === "m" && doc && e.shiftKey) {
+        const ms = (doc.markers || []).map((x) => x.t);
+        const next = ms.find((x) => x > playhead + 1e-3) ?? ms[0];
+        if (next !== undefined) { setPlaying(false); setPlayhead(next); }
+      }
       else if (k === "=" || k === "+") setZoom((z) => Math.min(400, z * 1.5));
       else if (k === "-") setZoom((z) => Math.max(4, z / 1.5));
       else if (k === "\\") fitZoom();
@@ -647,7 +652,7 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
 const KEYS: [string, string][] = [
   ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
   ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["S", "Snapping on/off"],
-  ["T", "Add title"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
+  ["T", "Add title"], ["M", "Add marker at playhead"], ["⇧M", "Jump to next marker"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
   ["= / -", "Zoom in / out"], ["\\", "Fit the sequence in view"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
 ];
 

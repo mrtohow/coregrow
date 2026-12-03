@@ -603,7 +603,7 @@ def to_xmeml(doc: cgproj.CgProj, media: Dict[str, dict]) -> bytes:
         tout = {x.from_clip: x for x in t.transitions}
         for c in clips:
             x = tin.get(c.id)
-            if x and x.type == "crossfade":
+            if x and x.type in cgproj.OVERLAP_TRANSITIONS:
                 ti = ET.SubElement(tr, "transitionitem")
                 ET.SubElement(ti, "start").text = str(_frames(c.start, fpsf))
                 ET.SubElement(ti, "end").text = str(_frames(c.start + x.duration, fpsf))
@@ -620,9 +620,9 @@ def to_xmeml(doc: cgproj.CgProj, media: Dict[str, dict]) -> bytes:
             ET.SubElement(ci, "enabled").text = "TRUE"
             ET.SubElement(ci, "duration").text = str(_frames(m.get("duration_s") or c.out_point, fpsf))
             _rate(ci, fps)
-            crossfade_in = x is not None and x.type == "crossfade"
+            crossfade_in = x is not None and x.type in cgproj.OVERLAP_TRANSITIONS
             y = tout.get(c.id)
-            crossfade_out = y is not None and y.type == "crossfade"
+            crossfade_out = y is not None and y.type in cgproj.OVERLAP_TRANSITIONS
             ET.SubElement(ci, "start").text = "-1" if crossfade_in else str(_frames(c.start, fpsf))
             ET.SubElement(ci, "end").text = "-1" if crossfade_out else str(_frames(c.end, fpsf))
             ET.SubElement(ci, "in").text = str(_frames(c.in_point, fpsf))
@@ -664,7 +664,7 @@ def to_edl(doc: cgproj.CgProj, media: Dict[str, dict]) -> str:
     t = vtracks[0]
     linked_audio = {c.link for tr in doc.tracks if tr.kind == "audio" for c in tr.clips if c.link}
     tin = {x.to_clip: x for x in t.transitions}
-    tout = {x.from_clip: x for x in t.transitions if x.type == "crossfade"}
+    tout = {x.from_clip: x for x in t.transitions if x.type in cgproj.OVERLAP_TRANSITIONS}
     starts = {c.id: c.start for c in t.clips}
     rec_base = 3600.0
     n = 0
@@ -678,7 +678,7 @@ def to_edl(doc: cgproj.CgProj, media: Dict[str, dict]) -> str:
         src_in, src_out = c.in_point, c.in_point + (rec_end - c.start) * c.props.speed
         x = tin.get(c.id)
         n += 1
-        if x and x.type == "crossfade" and prev is not None:
+        if x and x.type in cgproj.OVERLAP_TRANSITIONS and prev is not None:
             pm = media.get(prev.media_id, {})
             preel = re.sub(r"[^A-Za-z0-9]", "", Path(pm.get("filename", "AX")).stem)[:8].upper() or "AX"
             p_at = prev.in_point + (c.start - prev.start) * prev.props.speed

@@ -1,7 +1,7 @@
 "use client";
 import { ArrowDown, ArrowUp, Link2, Plus, Trash2, Unlink } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Clip, Doc, findClip, Fit, fits, frameAll, linkedIds, Mask, setSequenceSize, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
+import { Clip, Doc, findClip, Fit, fits, frameAll, freezeFrame, linkedIds, Mask, setReverse, setSequenceSize, setTransition, moveTrack, removeTrack, toggleTransition, Track, TRANSITION_LIST, transitionName, unlink, updateClip, updateGroup } from "@/lib/cgproj";
 import { api, API_URL } from "@/lib/api";
 import { PROFILE_LABEL } from "@/lib/format";
 import { styleOf } from "@/lib/titles";
@@ -9,7 +9,9 @@ import { TitleControls } from "./TitleControls";
 import { uploadFile } from "@/lib/upload";
 import { Badge, Button, Input, Label, Select, Textarea } from "../ui";
 
-const EFFECTS = ["blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "lut"];
+const EFFECTS = ["blur", "sharpen", "vignette", "denoise", "stabilise", "grain", "black_white", "chroma_key", "lut"];
+const EFFECT_NAME: Record<string, string> = { chroma_key: "Green screen (chroma key)", black_white: "Black & white", denoise: "Noise reduction" };
+const KF_NAME: Record<string, string> = { x: "Position X", y: "Position Y", scale: "Scale", rotation: "Rotation", opacity: "Opacity", volume: "Volume" };
 
 export function Slider({ label, value, min, max, step = 1, onChange, unit = "", reset = 0 }: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; unit?: string; reset?: number }) {
   return (
@@ -76,7 +78,7 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
         <div className="grid grid-cols-3 gap-2 text-[11px]">
           <div><Label>Start</Label><Input type="number" step={0.04} value={clip.start.toFixed(2)} onChange={(e) => set((c) => ({ ...c, start: Math.max(0, Number(e.target.value)) }))} /></div>
           <div><Label>In</Label><Input type="number" step={0.04} value={clip.in_point.toFixed(2)} onChange={(e) => set((c) => ({ ...c, in_point: Math.max(0, Math.min(Number(e.target.value), c.out_point - 0.1)) }))} /></div>
-          <div><Label>Out</Label><Input type="number" step={0.04} value={clip.out_point.toFixed(2)} onChange={(e) => set((c) => ({ ...c, out_point: Math.max(c.in_point + 0.1, Math.min(Number(e.target.value), m?.duration_s || 1e9)) }))} /></div>
+          <div><Label>Out</Label><Input type="number" step={0.04} value={clip.out_point.toFixed(2)} onChange={(e) => set((c) => ({ ...c, out_point: Math.max(c.in_point + 0.1, Math.min(Number(e.target.value), p.freeze ? 1e9 : m?.duration_s || 1e9)) }))} /></div>
         </div>
         {clip.link && (
           <div className="flex items-center justify-between rounded bg-ink-800 px-2 py-1 text-[11px]">
@@ -105,12 +107,13 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
       {visual && (
           <Section title="Transform">
             <FitButtons value={p.transform.fit} onChange={(f) => set((c) => ({ ...c, props: { ...c.props, transform: { ...c.props.transform, fit: f } } }))} />
-            {(p.transform.scale !== 1 || p.transform.x !== 0 || p.transform.y !== 0) && (
-              <button className="text-[11px] text-brand-300 hover:underline" onClick={() => set((c) => ({ ...c, props: { ...c.props, transform: { ...c.props.transform, x: 0, y: 0, scale: 1 } } }))}>Reset to frame (100%, centred)</button>
+            {(p.transform.scale !== 1 || p.transform.x !== 0 || p.transform.y !== 0 || !!p.transform.rotation) && (
+              <button className="text-[11px] text-brand-300 hover:underline" onClick={() => set((c) => ({ ...c, props: { ...c.props, transform: { ...c.props.transform, x: 0, y: 0, scale: 1, rotation: 0 } } }))}>Reset to frame (100%, centred, straight)</button>
             )}
             <Slider label="Scale" reset={1} value={p.transform.scale} min={0.1} max={3} step={0.01} onChange={(v) => setT("scale", v)} />
             <Slider label="Position X" value={p.transform.x} min={-doc.timeline.width} max={doc.timeline.width} onChange={(v) => setT("x", v)} unit="px" />
             <Slider label="Position Y" value={p.transform.y} min={-doc.timeline.height} max={doc.timeline.height} onChange={(v) => setT("y", v)} unit="px" />
+            <Slider label="Rotation" reset={0} value={p.transform.rotation || 0} min={-180} max={180} step={0.5} unit="°" onChange={(v) => setT("rotation", v)} />
             <Slider label="Opacity" reset={1} value={p.opacity} min={0} max={1} step={0.01} onChange={(v) => setP("opacity", v)} />
             {p.transform.scale > 1 && <p className="text-[11px] text-amber-300">Scaling above 100% enlarges source pixels; the export check will flag it.</p>}
             {track.kind === "graphics" || doc.tracks.filter((t) => t.kind === "video" || t.kind === "graphics").indexOf(track) > 0
@@ -120,6 +123,21 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
                     x: pos ? doc.timeline.width * 0.33 : 0, y: pos ? -(pos as number) * doc.timeline.height * 0.33 : 0 } } }))}>PiP {label}</button>))}</div>
               : null}
           </Section>
+      )}
+      {visual && clip.media_id && m?.kind !== "image" && (
+        <Section title="Freeze & reverse">
+          {p.freeze ? (
+            <p className="text-[11px] text-ink-300">This clip is a freeze frame: it holds one picture for {(clip.out_point - clip.in_point).toFixed(2)}s. Drag its end on the timeline to make it longer or shorter.</p>
+          ) : (
+            <>
+              <Button size="sm" variant="secondary" className="w-full" disabled={playhead < clip.start || playhead > clip.start + (clip.out_point - clip.in_point) / (p.speed || 1)}
+                onClick={() => onChange(freezeFrame(doc, clip.id, playhead, 2))}
+                title="Hold the frame under the playhead for 2 seconds; everything after it moves along">Freeze frame at playhead (2s)</Button>
+              <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={!!p.reverse} onChange={(e) => onChange(setReverse(doc, clip.id, e.target.checked))} /> Play backwards (reverse)</label>
+              {p.reverse && <p className="text-[10px] text-ink-400">The preview steps through frames and is silent while reversed; the export plays smoothly with reversed sound. Long clips take more memory to reverse.</p>}
+            </>
+          )}
+        </Section>
       )}
       {visual && (
           <Section title="Mask">
@@ -175,14 +193,19 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
             {m && (m.kind === "video" || m.kind === "image") && <ExactFrame mediaId={m.id} grade={g} t={clip.in_point + rel * (p.speed || 1)} />}
           </Section>
           {visual && <Section title="Video transition">
-            {transition ? (
-              <div className="flex items-center justify-between text-xs"><span>{transition.type.replace(/_/g, " ")} · {transition.duration.toFixed(2)}s</span>
-                <Button size="sm" variant="ghost" onClick={() => onChange(toggleTransition(doc, clip.id))}>Remove</Button></div>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {["crossfade", "dip_to_black", "dip_to_white"].map((x) => <Button key={x} size="sm" variant="secondary" onClick={() => onChange(toggleTransition(doc, clip.id, x, x === "crossfade" ? 0.5 : 0.8))}>{x.replace(/_/g, " ")}</Button>)}
-              </div>
-            )}
+            <p className="text-[11px] text-ink-400">Goes between this clip and the next one on the same track.</p>
+            <Select value={transition?.type || ""} aria-label="Transition" onChange={(e) => {
+              const v = e.target.value;
+              if (!v) { if (transition) onChange(toggleTransition(doc, clip.id)); return; }
+              const next = setTransition(doc, clip.id, v, transition?.duration || (v.startsWith("dip_") ? 0.8 : 0.6));
+              if (next === doc || !next.tracks.some((t) => t.transitions.some((x) => x.from_clip === clip.id && x.type === v))) setErr("A transition needs the next clip right after this one on the same track.");
+              else { setErr(null); onChange(next); }
+            }}>
+              <option value="">No transition</option>
+              {TRANSITION_LIST.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+            </Select>
+            {transition && <Slider label={`${transitionName(transition.type)} length`} value={transition.duration} min={0.1} max={3} step={0.05} unit="s" reset={0.6}
+              onChange={(v) => onChange(setTransition(doc, clip.id, transition.type, v))} />}
           </Section>}
         </>
       )}
@@ -203,11 +226,12 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
 
       {(track.kind === "audio" || visual) && (
         <Section title="Keyframes">
-          {(track.kind === "audio" ? ["volume"] : ["x", "y", "scale", "opacity"]).map((k) => (
+          <p className="text-[11px] text-ink-400">Move the playhead, set the value above, then add a keyframe. The clip changes smoothly between keyframes.</p>
+          {(track.kind === "audio" ? ["volume"] : ["x", "y", "scale", "rotation", "opacity"]).map((k) => (
             <div key={k} className="text-xs">
-              <div className="flex items-center justify-between"><span className="text-ink-300">{k}</span>
+              <div className="flex items-center justify-between"><span className="text-ink-300">{KF_NAME[k] || k}{(p.keyframes[k] || []).length ? ` · ${(p.keyframes[k] || []).length}` : ""}</span>
                 <Button size="sm" variant="ghost" onClick={() => {
-                  const cur = k === "volume" ? p.volume : k === "opacity" ? p.opacity : (p.transform as any)[k];
+                  const cur = k === "volume" ? p.volume : k === "opacity" ? p.opacity : k === "rotation" ? (p.transform.rotation || 0) : (p.transform as any)[k];
                   const list = [...(p.keyframes[k] || []).filter((x) => Math.abs(x.t - rel) > 0.01), { t: Number(rel.toFixed(3)), v: cur }].sort((a, b) => a.t - b.t);
                   setP("keyframes", { ...p.keyframes, [k]: list });
                 }}><Plus className="h-3 w-3" /> at playhead</Button>
@@ -233,7 +257,11 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
           {clip.effects.map((e, i) => (
             <div key={i} className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={e.enabled} onChange={(ev) => set((c) => ({ ...c, effects: c.effects.map((x, j) => (j === i ? { ...x, enabled: ev.target.checked } : x)) }))} />
-              <span className="flex-1">{e.type.replace("_", " ")}</span>
+              <span className="flex-1">{EFFECT_NAME[e.type] || e.type.replace("_", " ")}</span>
+              {e.type === "chroma_key" && (
+                <input type="color" aria-label="Key colour" title="Colour to remove" value={e.params.color || "#00B140"} className="h-6 w-8 cursor-pointer rounded border border-ink-700 bg-transparent"
+                  onChange={(ev) => set((c) => ({ ...c, effects: c.effects.map((x, j) => (j === i ? { ...x, params: { ...x.params, color: ev.target.value.toUpperCase() } } : x)) }))} />
+              )}
               {e.type === "lut" && (
                 <Select className="h-7 py-0 text-xs" value={e.params.lut_id || ""} onChange={(ev) => set((c) => ({ ...c, effects: c.effects.map((x, j) => (j === i ? { ...x, params: { lut_id: ev.target.value } } : x)) }))}>
                   <option value="">choose…</option>{luts.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
@@ -242,8 +270,17 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
               <button aria-label="Remove effect" onClick={() => set((c) => ({ ...c, effects: c.effects.filter((_, j) => j !== i) }))}><Trash2 className="h-3.5 w-3.5 text-ink-400" /></button>
             </div>
           ))}
-          <Select value="" onChange={(e) => e.target.value && set((c) => ({ ...c, effects: [...c.effects, { type: e.target.value, params: {}, enabled: true }] }))} aria-label="Add effect">
-            <option value="">Add effect…</option>{EFFECTS.map((x) => <option key={x} value={x}>{x.replace("_", " ")}</option>)}
+          {clip.effects.map((e, i) => e.type === "chroma_key" && (
+            <div key={`k${i}`} className="space-y-1 rounded bg-ink-850 p-2">
+              <Slider label="Key: how close a colour must be" value={Number(e.params.similarity ?? 0.15)} min={0.01} max={0.6} step={0.01} reset={0.15}
+                onChange={(v) => set((c) => ({ ...c, effects: c.effects.map((x, j) => (j === i ? { ...x, params: { ...x.params, similarity: v } } : x)) }))} />
+              <Slider label="Key: edge softness" value={Number(e.params.blend ?? 0.05)} min={0} max={0.5} step={0.01} reset={0.05}
+                onChange={(v) => set((c) => ({ ...c, effects: c.effects.map((x, j) => (j === i ? { ...x, params: { ...x.params, blend: v } } : x)) }))} />
+              <p className="text-[10px] text-ink-400">Put this clip on a track above the background. The preview is a rough guide; the export keys more cleanly.</p>
+            </div>
+          ))}
+          <Select value="" onChange={(e) => e.target.value && set((c) => ({ ...c, effects: [...c.effects, { type: e.target.value, params: e.target.value === "chroma_key" ? { color: "#00B140", similarity: 0.15, blend: 0.05 } : {}, enabled: true }] }))} aria-label="Add effect">
+            <option value="">Add effect…</option>{EFFECTS.map((x) => <option key={x} value={x}>{EFFECT_NAME[x] || x.replace("_", " ")}</option>)}
           </Select>
         </Section>
       )}

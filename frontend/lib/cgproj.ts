@@ -47,10 +47,14 @@ export type Mask = { shape: "rectangle" | "ellipse"; x: number; y: number; w: nu
 export type ClipProps = {
   opacity: number; volume: number; fade_in: number; fade_out: number;
   gain_db: number; eq: { low: number; mid: number; high: number }; noise_reduction: number; speed: number; mask: Mask | null;
-  transform: { x: number; y: number; scale: number; fit: Fit };
+  transform: { x: number; y: number; scale: number; rotation?: number; fit: Fit };
   grade: Grade; keyframes: Record<string, Keyframe[]>; text?: string | null;
   style: TitleStyle;
   label?: string | null;
+  /** hold the frame at in_point for the clip's length */
+  freeze?: boolean;
+  /** play backwards */
+  reverse?: boolean;
 };
 /** A title's look and animation (see lib/titles.ts). Older projects may lack the newer fields. */
 export type TitleStyle = {
@@ -76,12 +80,16 @@ export type ExportSettings = {
   resolution: string; width?: number | null; height?: number | null; aspect: string; fps?: string | null; codec: "h264" | "hevc" | "prores";
   prores_profile: string; quality: string; bitrate_mbps?: number | null; audio_codec: string; audio_bitrate_kbps: number;
   allow_upscale: boolean; burn_captions: boolean; gpu?: boolean | null;
+  /** even out the final mix: YouTube/social -14, podcast -16, broadcast -23 LUFS */
+  loudness?: "off" | "youtube" | "podcast" | "broadcast";
 };
 export type Doc = {
   format: "cgproj"; format_version: number; project: Record<string, any>;
   timeline: { name: string; width: number; height: number; fps: string; color_space: string; version: number };
   tracks: Track[]; captions: Caption[]; export: ExportSettings; media: Record<string, any>;
+  markers?: Marker[];
 };
+export type Marker = { t: number; label: string; color: string };
 export type MediaLike = { id: string; kind: string; duration_s?: number | null; audio?: any; width?: number | null; height?: number | null; fps?: string | null; filename?: string };
 export type AudioMode = "linked" | "separate" | "video_only";
 
@@ -99,7 +107,8 @@ const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
 export function defaultProps(): ClipProps {
   return {
     opacity: 1, volume: 1, fade_in: 0, fade_out: 0, gain_db: 0, eq: { low: 0, mid: 0, high: 0 }, noise_reduction: 0, speed: 1, mask: null,
-    transform: { x: 0, y: 0, scale: 1, fit: "fit" },
+    transform: { x: 0, y: 0, scale: 1, rotation: 0, fit: "fit" },
+    freeze: false, reverse: false,
     grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, gamma: 1, input_profile: null, lut_id: null, wheels: neutralWheels() },
     keyframes: {}, text: null, style: { font: "Inter", font_style: null, size: 64, color: "#FFFFFF", box: false, box_color: "#000000AA", box_radius: 12, position: "lower_third",
       align: "center", uppercase: false, stroke: 0, stroke_color: "#000000", shadow: true, glow: false, glow_color: "#22D3EE", sub: null, sub_color: null,
@@ -414,9 +423,18 @@ function splitOne(d: Doc, clipId: string, at: number, link: string | null): Doc 
   const f = findClip(d, clipId);
   if (!f || at <= f.clip.start + 0.05 || at >= end(f.clip) - 0.05 || f.track.locked) return d;
   const c = f.clip;
-  const cut = c.in_point + (at - c.start) * speedOf(c);
-  const left: Clip = { ...clone(c), out_point: cut, props: { ...clone(c.props), fade_out: 0 } };
-  const right: Clip = { ...clone(c), id: uid(), start: at, in_point: cut, link, props: { ...clone(c.props), fade_in: 0 } };
+  const used = (at - c.start) * speedOf(c);
+  const cut = c.in_point + used;
+  let left: Clip = { ...clone(c), out_point: cut, props: { ...clone(c.props), fade_out: 0 } };
+  let right: Clip = { ...clone(c), id: uid(), start: at, in_point: cut, link, props: { ...clone(c.props), fade_in: 0 } };
+  if (c.props.freeze) {  // both halves hold the same frame
+    left = { ...left, in_point: c.in_point, out_point: c.in_point + used };
+    right = { ...right, in_point: c.in_point, out_point: c.in_point + (c.out_point - c.in_point - used) };
+  } else if (c.props.reverse) {  // played backwards: the first half uses the end of the source
+    const rcut = c.out_point - used;
+    left = { ...left, in_point: rcut, out_point: c.out_point };
+    right = { ...right, in_point: c.in_point, out_point: rcut };
+  }
   for (const k of Object.keys(right.props.keyframes)) {
     right.props.keyframes[k] = right.props.keyframes[k].map((p) => ({ ...p, t: p.t - (at - c.start) })).filter((p) => p.t >= 0);
     left.props.keyframes[k] = left.props.keyframes[k].filter((p) => p.t <= at - c.start);
@@ -493,6 +511,32 @@ export function duplicateClip(d: Doc, clipId: string): Doc {
 }
 
 /** Toggle a transition between a clip and the next clip on its track (overlaps them by `duration`). */
+/** Every transition: [type, name, what it does]. The export draws them the same way (backend render.py). */
+export const TRANSITION_LIST: [string, string, string][] = [
+  ["crossfade", "Cross dissolve", "The first clip melts into the next"],
+  ["dip_to_black", "Dip to black", "Fades out to black, then in"],
+  ["dip_to_white", "Dip to white", "Flashes through white"],
+  ["slide_left", "Slide in from right", "The next clip slides in over this one"],
+  ["slide_right", "Slide in from left", "The next clip slides in over this one"],
+  ["slide_up", "Slide up", "The next clip slides up from below"],
+  ["slide_down", "Slide down", "The next clip drops in from above"],
+  ["push_left", "Push left", "The next clip pushes this one out to the left"],
+  ["push_right", "Push right", "The next clip pushes this one out to the right"],
+  ["push_up", "Push up", "The next clip pushes this one up"],
+  ["push_down", "Push down", "The next clip pushes this one down"],
+  ["wipe_left", "Wipe left", "A hard edge sweeps right to left"],
+  ["wipe_right", "Wipe right", "A hard edge sweeps left to right"],
+  ["wipe_up", "Wipe up", "A hard edge sweeps upwards"],
+  ["wipe_down", "Wipe down", "A hard edge sweeps downwards"],
+  ["circle_open", "Circle reveal", "The next clip opens out from the centre"],
+  ["zoom_in", "Zoom through", "This clip zooms in as the next one fades up"],
+  ["whip_left", "Whip pan left", "Fast blurred pan to the left"],
+  ["whip_right", "Whip pan right", "Fast blurred pan to the right"],
+];
+export const transitionName = (type: string) => TRANSITION_LIST.find((x) => x[0] === type)?.[1] || type.replace(/_/g, " ");
+/** All transitions except the dips play the next clip over the end of this one. */
+export const overlaps = (type: string) => !type.startsWith("dip_");
+
 export function toggleTransition(d: Doc, clipId: string, type = "crossfade", duration = 0.5): Doc {
   const f = findClip(d, clipId);
   if (!f) return d;
@@ -502,13 +546,13 @@ export function toggleTransition(d: Doc, clipId: string, type = "crossfade", dur
   const existing = f.track.transitions.find((x) => x.from_clip === clipId);
   if (existing) {
     return mapTrack(d, f.track.id, (t) => ({ ...t, transitions: t.transitions.filter((x) => x !== existing),
-      clips: existing.type === "crossfade" ? t.clips.map((c) => (c.id === next.id ? { ...c, start: c.start + existing.duration } : c)) : t.clips }));
+      clips: overlaps(existing.type) ? t.clips.map((c) => (c.id === next.id ? { ...c, start: c.start + existing.duration } : c)) : t.clips }));
   }
   const gap = next.start - end(f.clip);
   if (gap > 0.05) return d; // only adjacent clips
-  const overlap = type === "crossfade" ? Math.min(duration, dur(f.clip) / 2, dur(next) / 2) : 0;
+  const overlap = overlaps(type) ? Math.min(duration, dur(f.clip) / 2, dur(next) / 2) : 0;
   return mapTrack(d, f.track.id, (t) => ({
-    ...t, transitions: [...t.transitions, { from_clip: clipId, to_clip: next.id, type, duration: type === "crossfade" ? overlap : duration }],
+    ...t, transitions: [...t.transitions, { from_clip: clipId, to_clip: next.id, type, duration: overlaps(type) ? overlap : duration }],
     clips: t.clips.map((c) => (c.id === next.id ? { ...c, start: end(f.clip) - overlap } : c)),
   }));
 }
@@ -542,7 +586,7 @@ export function audibleTracks(d: Doc): Track[] {
 
 /** All visible picture clips at time t, bottom to top (picture-in-picture preview). */
 export function activeVisuals(d: Doc, t: number): Clip[] {
-  return visualTracks(d).flatMap((tr) => tr.clips.filter((c) => t >= c.start && t < end(c)));
+  return visualTracks(d).flatMap((tr) => tr.clips.filter((c) => t >= c.start && t < end(c)).sort((a, b) => a.start - b.start));
 }
 
 /** Active (topmost) visual clip at time t. */
@@ -567,13 +611,14 @@ export function activeTexts(d: Doc, t: number): Clip[] {
 export function normalise(d: Doc): Doc {
   return {
     ...d,
+    markers: d.markers || [],
     tracks: d.tracks.map((t) => ({
       hidden: false, solo: false, group: null, role: "", duck: false, duck_amount_db: 12, ...t,
       clips: t.clips.map((c) => {
         const g = c.props?.grade || ({} as Partial<Grade>);
         const w = (g.wheels || {}) as Partial<Wheels>;
         const wheels = Object.fromEntries((["lift", "gamma", "gain", "offset"] as WheelName[]).map((n) => [n, { ...neutralWheel(), ...(w[n] || {}) }])) as Wheels;
-        return { link: null, ...c, props: { ...defaultProps(), ...c.props, grade: { ...defaultProps().grade, ...g, wheels } } };
+        return { link: null, ...c, props: { ...defaultProps(), ...c.props, transform: { ...defaultProps().transform, ...(c.props?.transform || {}) }, grade: { ...defaultProps().grade, ...g, wheels } } };
       }),
     })),
   };
@@ -666,4 +711,90 @@ export function linkCandidates(d: Doc, clipId: string): { ids: string[]; offset:
   if (!overlap.length) return { ids: [], offset: 0 };
   const c = overlap[0];
   return { ids: [c.id], offset: (c.start - c.in_point) - (f.clip.start - f.clip.in_point) };
+}
+
+// ---------------------------------------------------------------- keyframes, transitions in the preview
+/** A keyframed value at `rel` seconds into the clip (straight lines between keyframes, like the export). */
+export function kfAt(c: Clip, key: string, rel: number, fallback: number): number {
+  const k = [...(c.props.keyframes?.[key] || [])].sort((a, b) => a.t - b.t);
+  if (!k.length) return fallback;
+  if (rel <= k[0].t) return k[0].v;
+  for (let i = 0; i < k.length - 1; i++) {
+    if (rel < k[i + 1].t) return k[i].v + (k[i + 1].v - k[i].v) * (rel - k[i].t) / Math.max(k[i + 1].t - k[i].t, 1e-6);
+  }
+  return k[k.length - 1].v;
+}
+
+const clamp01 = (u: number) => Math.min(1, Math.max(0, u));
+const smooth = (u: number) => { const x = clamp01(u); return 3 * x * x - 2 * x * x * x; };
+const easeOut = (u: number) => 1 - Math.pow(1 - clamp01(u), 3);
+const DIRS: Record<string, [number, number]> = { left: [1, 0], right: [-1, 0], up: [0, 1], down: [0, -1] };
+
+/** How transitions change a clip at time t: opacity, movement (fraction of the frame), extra zoom, wipe shape and blur. */
+export function transitionLook(track: Track, c: Clip, t: number) {
+  let opacity = 1, dx = 0, dy = 0, zoom = 1, blur = 0;
+  let clipPath: string | undefined;
+  const tin = track.transitions.find((x) => x.to_clip === c.id);
+  const tout = track.transitions.find((x) => x.from_clip === c.id);
+  if (tin) {
+    const u = (t - c.start) / tin.duration;
+    const [kind, d] = [tin.type.split("_")[0], tin.type.split("_").slice(1).join("_")];
+    if (tin.type === "crossfade" || tin.type === "zoom_in") opacity *= clamp01(u);
+    if ((kind === "slide" || kind === "push" || kind === "whip") && DIRS[d]) {
+      const e = kind === "slide" ? easeOut(u) : smooth(u);
+      dx += DIRS[d][0] * (1 - e); dy += DIRS[d][1] * (1 - e);
+    }
+    if (kind === "whip" && u < 1) blur = 12;
+    const p = clamp01(u) * 100;
+    if (u < 1) clipPath = { wipe_left: `inset(0 0 0 ${100 - p}%)`, wipe_right: `inset(0 ${100 - p}% 0 0)`, wipe_up: `inset(${100 - p}% 0 0 0)`,
+      wipe_down: `inset(0 0 ${100 - p}% 0)`, circle_open: `circle(${p * 0.71}% at 50% 50%)` }[tin.type];
+  }
+  if (tout) {
+    const u = (t - (end(c) - tout.duration)) / tout.duration;
+    const [kind, d] = [tout.type.split("_")[0], tout.type.split("_").slice(1).join("_")];
+    if ((kind === "push" || kind === "whip") && DIRS[d]) { dx -= DIRS[d][0] * smooth(u); dy -= DIRS[d][1] * smooth(u); }
+    if (kind === "whip" && u > 0) blur = 12;
+    if (tout.type === "zoom_in") zoom *= 1 + 0.4 * smooth(u);
+  }
+  return { opacity, dx, dy, zoom, blur, clipPath };
+}
+
+// ---------------------------------------------------------------- freeze frame, reverse, markers
+/** Insert a still of the frame under the playhead, `length` seconds long; everything after moves along to make room. */
+export function freezeFrame(d: Doc, clipId: string, at: number, length = 2): Doc {
+  const f = findClip(d, clipId);
+  if (!f || at < f.clip.start - 1e-6 || at > end(f.clip) + 1e-6) return d;
+  const src = Math.min(f.clip.out_point - 0.04, f.clip.in_point + Math.max(0, at - f.clip.start) * speedOf(f.clip));
+  let out = at > f.clip.start + 0.02 && at < end(f.clip) - 0.02 ? splitClip(d, clipId, at) : d;
+  const shift = (x: number) => (x >= at - 1e-4 ? x + length : x);
+  out = {
+    ...out,
+    tracks: out.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...c, start: shift(c.start) })) })),
+    captions: out.captions.map((c) => (c.start >= at - 1e-4 ? { ...c, start: c.start + length, end: c.end + length } : c)),
+    markers: (out.markers || []).map((m) => ({ ...m, t: shift(m.t) })),
+  };
+  const still: Clip = {
+    id: uid(), media_id: f.clip.media_id, start: at, in_point: src, out_point: src + length, link: null, effects: clone(f.clip.effects),
+    props: { ...clone(f.clip.props), speed: 1, freeze: true, reverse: false, keyframes: {}, fade_in: 0, fade_out: 0, label: "Freeze frame" },
+  };
+  return mapTrack(out, f.track.id, (t) => ({ ...t, clips: [...t.clips, still] }));
+}
+
+/** Play a clip (and its linked sound) backwards, or forwards again. */
+export function setReverse(d: Doc, clipId: string, on: boolean): Doc {
+  let out = d;
+  for (const id of linkedIds(d, clipId)) out = updateClip(out, id, (c) => ({ ...c, props: { ...c.props, reverse: on } }));
+  return out;
+}
+
+export const MARKER_COLOURS = ["#FACC15", "#EF4444", "#22C55E", "#3B82F6", "#A855F7"];
+export function addMarker(d: Doc, t: number, label = ""): Doc {
+  const ms = (d.markers || []).filter((m) => Math.abs(m.t - t) > 0.02);
+  return { ...d, markers: [...ms, { t: Math.max(0, Number(t.toFixed(3))), label, color: MARKER_COLOURS[0] }].sort((a, b) => a.t - b.t) };
+}
+export function updateMarker(d: Doc, i: number, patch: Partial<Marker>): Doc {
+  return { ...d, markers: (d.markers || []).map((m, j) => (j === i ? { ...m, ...patch } : m)) };
+}
+export function removeMarker(d: Doc, i: number): Doc {
+  return { ...d, markers: (d.markers || []).filter((_, j) => j !== i) };
 }

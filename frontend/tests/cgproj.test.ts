@@ -243,7 +243,7 @@ test("new footage fills the sequence; resolution presets keep or refill the fram
   d = setSequenceSize(d, 1080, 1920);  // landscape -> vertical: refill so there are no black bars
   assert.deepEqual([d.timeline.width, d.timeline.height, v().props.transform.fit, d.export.aspect], [1080, 1920, "fill", "9:16"]);
   d = frameAll(d, "stretch");
-  assert.deepEqual(v().props.transform, { x: 0, y: 0, scale: 1, fit: "stretch" });
+  assert.deepEqual(v().props.transform, { x: 0, y: 0, scale: 1, rotation: 0, fit: "stretch" });
   assert.equal(d.tracks.find((t) => t.kind === "audio")!.clips[0].props.transform.fit, "fill");  // audio untouched
 });
 
@@ -255,4 +255,56 @@ test("the first video sets the sequence (size, rate, shape) even with titles or 
   assert.deepEqual([a.doc.timeline.width, a.doc.timeline.height, a.doc.timeline.fps, a.doc.export.aspect], [1080, 1920, "30/1", "9:16"]);
   d = addMedia(a.doc, vert, 0);
   assert.equal(autoSequence(d, { ...vert, width: 3840, height: 2160 }).changed, false);  // later clips don't change it
+});
+
+test("pro tools: new transitions overlap, keyframes interpolate, freeze inserts a still, reverse splits from the end, markers", async () => {
+  const { addMarker, freezeFrame, kfAt, removeMarker, setReverse, transitionLook } = await import("../lib/cgproj.ts");
+  // two adjacent video clips with a push transition: the second starts early and both move
+  let d = addMedia(empty(), clipVid, 0, "video_only");
+  d = addMedia(d, clipVid, 10, "video_only");
+  const tr = d.tracks.find((t) => t.kind === "video")!;
+  const [a, b] = [...tr.clips].sort((x, y) => x.start - y.start);
+  d = toggleTransition(d, a.id, "push_left", 1);
+  const t2 = d.tracks.find((t) => t.id === tr.id)!;
+  const b2 = findClip(d, b.id)!.clip;
+  assert.equal(b2.start, 9);
+  const mid = 9.5;
+  const la = transitionLook(t2, findClip(d, a.id)!.clip, mid), lb = transitionLook(t2, b2, mid);
+  assert.ok(la.dx < 0 && lb.dx > 0, "outgoing moves left, incoming arrives from the right");
+  assert.equal(transitionLook(t2, b2, 9.0).dx, 1);
+  // wipe uses a clip path, dips do not overlap
+  const w = toggleTransition(toggleTransition(d, a.id), a.id, "wipe_up", 1);
+  assert.match(transitionLook(w.tracks.find((t) => t.id === tr.id)!, findClip(w, b.id)!.clip, 9.5).clipPath || "", /inset\(50/);
+  const dip = toggleTransition(toggleTransition(d, a.id), a.id, "dip_to_black", 1);
+  assert.equal(findClip(dip, b.id)!.clip.start, 10);
+
+  // keyframes: straight lines between points, held before and after
+  const c = { ...a, props: { ...a.props, keyframes: { rotation: [{ t: 1, v: 0 }, { t: 3, v: 90 }] } } };
+  assert.equal(kfAt(c, "rotation", 0, 5), 0);
+  assert.equal(kfAt(c, "rotation", 2, 5), 45);
+  assert.equal(kfAt(c, "rotation", 9, 5), 90);
+  assert.equal(kfAt(c, "scale", 2, 1.5), 1.5);
+
+  // freeze frame at 4s: a 2s still, the rest moves along by 2s
+  let f = addMedia(empty(), clipVid, 0);
+  const v = f.tracks.find((t) => t.kind === "video")!.clips[0];
+  f = addMarker(f, 6, "after");
+  f = freezeFrame(f, v.id, 4, 2);
+  const vids = f.tracks.find((t) => t.kind === "video")!.clips.sort((x, y) => x.start - y.start);
+  assert.deepEqual(vids.map((x) => [x.start, !!x.props.freeze]), [[0, false], [4, true], [6, false]]);
+  assert.equal(vids[1].in_point, 4);
+  assert.equal(docDuration(f), 12);
+  assert.equal(f.markers![0].t, 8);
+  const auds = f.tracks.find((t) => t.kind === "audio")!.clips.sort((x, y) => x.start - y.start);
+  assert.deepEqual(auds.map((x) => x.start), [0, 6], "the sound after the freeze moves too");
+  assert.equal(removeMarker(f, 0).markers!.length, 0);
+
+  // reverse: whole linked group; splitting a reversed clip takes the first half from the end of the source
+  let r = addMedia(empty(), clipVid, 0);
+  const rv = r.tracks.find((t) => t.kind === "video")!.clips[0];
+  r = setReverse(r, rv.id, true);
+  assert.ok(r.tracks.every((t) => t.clips.every((x) => x.props.reverse)));
+  r = splitClip(r, rv.id, 3);
+  const parts = r.tracks.find((t) => t.kind === "video")!.clips.sort((x, y) => x.start - y.start);
+  assert.deepEqual(parts.map((x) => [x.in_point, x.out_point]), [[7, 10], [0, 7]]);
 });

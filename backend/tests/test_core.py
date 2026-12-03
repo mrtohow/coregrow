@@ -275,3 +275,35 @@ def test_animated_titles_are_drawn_and_moved(tmp_path):
     typed = TextStyle(anim_in="typewriter", anim_duration=1.0)
     titles.write_inputs(typed, "Typing", 1280, 720, 0, 0, 3.0, 1.0, tmp_path, "c", fps=10)
     assert len(list(tmp_path.glob("c_*.png"))) == len("Typing") + 1  # one frame per letter and the empty start
+
+
+def test_pro_tools_in_the_export_graph(tmp_path):
+    """New transitions, rotation / size / opacity keyframes, freeze, reverse, green screen and loudness reach FFmpeg."""
+    from app.services.cgproj import EffectDoc, Keyframe, Marker
+    med = {"kind": "video", "width": 1920, "height": 1080, "fps": "25/1", "duration_s": 10, "color_profile": "rec709"}
+    a = ClipDoc(id="a", media_id="m", start=0, out_point=4, props=ClipProps(
+        transform=Transform(rotation=10),
+        keyframes={"scale": [Keyframe(t=0, v=0.5), Keyframe(t=2, v=1.2)], "opacity": [Keyframe(t=0, v=0), Keyframe(t=1, v=1)]}))
+    b = ClipDoc(id="b", media_id="m", start=3, in_point=2, out_point=6, props=ClipProps(reverse=True),
+                effects=[EffectDoc(type="chroma_key", params={"color": "#00B140"})])
+    c = ClipDoc(id="c", media_id="m", start=6.4, in_point=9.5, out_point=11.5, props=ClipProps(freeze=True))
+    track = TrackDoc(kind="video", clips=[a, b, c], transitions=[
+        TransitionDoc(from_clip="a", to_clip="b", type="whip_left", duration=1),
+        TransitionDoc(from_clip="b", to_clip="c", type="circle_open", duration=0.6)])
+    d = CgProj(project={"name": "T"}, timeline=TimelineDoc(width=1920, height=1080, fps="25/1"), media={"m": med},
+               tracks=[track, TrackDoc(kind="audio", clips=[ClipDoc(media_id="m", start=0, out_point=3, props=ClipProps(reverse=True))])],
+               markers=[Marker(t=1, label="x")], export=ExportSettings(loudness="youtube", allow_upscale=True))
+    plan = render.plan_export(d)
+    assert plan["max_scale"] >= 1.2  # the biggest scale keyframe counts for the upscale check
+    args = render.build_command(d, {"m": "/x/in.mp4"}, plan, str(tmp_path / "o.mp4"), str(tmp_path))
+    g = open(args[args.index("-/filter_complex") + 1]).read()
+    for needle in ("rotate=a=", "eval=frame", "sendcmd=f=", "chromakey=color=0x00B140", "reverse,", "areverse",
+                   "loop=loop=", "avgblur=sizeX=40", "hypot(X-W/2,Y-H/2)", "loudnorm=I=-14"):
+        assert needle in g, needle
+    assert "1920*(1-" in g and "-1920*" in g  # whip: next clip arrives from the right, this one leaves left
+    assert not render.can_passthrough(d, 1920, 1080, "25/1")
+    with pytest.raises(ValueError):
+        ClipProps(keyframes={"spin": [Keyframe(t=0, v=1)]}) and ClipDoc(media_id="m", start=0, out_point=1, props=ClipProps(keyframes={"spin": [Keyframe(t=0, v=1)]}))
+    with pytest.raises(ValueError):
+        TransitionDoc(from_clip="a", to_clip="b", type="spin_cube")
+    assert CgProj(**d.model_dump()).markers[0].label == "x"
