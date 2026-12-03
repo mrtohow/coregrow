@@ -253,3 +253,25 @@ def test_design_skin_retouch_and_font_styles():
         path, idx = fonts.resolve(f["family"], "Definitely Not A Style")
         assert path and idx >= 0
     assert fonts.resolve("No Such Font") is None
+
+
+def test_animated_titles_are_drawn_and_moved(tmp_path):
+    """Titles: a still image when nothing changes shape, frames for pop/typewriter; slides move in timeline time."""
+    from app.services import titles
+    from app.services.cgproj import TextStyle
+    st = TextStyle(size=80, box=True, sub="Founder", anim_in="slide_right", anim_out="fade", anim_duration=0.5)
+    args, x, y, w, h = titles.write_inputs(st, "Jane Doe", 1920, 1080, 0, 0, 4.0, 0.5, tmp_path, "a")
+    assert args[:2] == ["-loop", "1"] and w > 100 and h > 50 and 0 <= y < 1080
+    ex = titles.anim_exprs(st, 2.0, 6.0, 1920, 1080, x, y)
+    assert ex["x"].startswith(str(x)) and "-153.6*" in ex["x"] and ex["y"].startswith(str(y))
+    assert [f.split("=")[1].split(":")[0] for f in titles.fades(st, ClipProps(), 4.0, 0.5)] == ["t", "t"]
+
+    pop = TextStyle(size=80, anim_in="pop", anim_out="zoom_out", anim_duration=0.4)
+    args, *_ = titles.write_inputs(pop, "Hello", 1280, 720, 0, 0, 3.0, 0.4, tmp_path, "b", fps=25)
+    assert args[:4] == ["-f", "concat", "-safe", "0"]
+    listing = open(args[-1]).read()
+    assert listing.count("duration") >= 20 and len(list(tmp_path.glob("b_*.png"))) > 5
+
+    typed = TextStyle(anim_in="typewriter", anim_duration=1.0)
+    titles.write_inputs(typed, "Typing", 1280, 720, 0, 0, 3.0, 1.0, tmp_path, "c", fps=10)
+    assert len(list(tmp_path.glob("c_*.png"))) == len("Typing") + 1  # one frame per letter and the empty start

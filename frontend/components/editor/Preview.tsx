@@ -2,6 +2,7 @@
 import { Maximize2, Minimize2, Pause, Play } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { timecode } from "@/lib/format";
+import { titleFrame } from "@/lib/titles";
 import { activeAdjustments, activeAudio, activeTexts, activeVisuals, Clip, Doc, end, speedOf, Track, wheelChannels } from "@/lib/cgproj";
 
 /**
@@ -217,16 +218,7 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
           {!layers.length && <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-500">No clip at playhead</div>}
         </div>
         {voices.map(({ clip, track }) => <AudioVoice key={clip.id} clip={clip} track={track} m={clip.media_id ? media[clip.media_id] : null} playhead={playhead} playing={playing} />)}
-        {texts.map((t) => (
-          <div key={t.id} className="pointer-events-none absolute inset-x-0 px-[4%] text-center font-semibold"
-            style={{
-              top: { top: "8%", center: "45%", bottom: "80%", lower_third: "72%" }[t.props.style.position],
-              color: t.props.style.color.slice(0, 7), fontFamily: `"${t.props.style.font}", Inter, sans-serif`, fontSize: `${(t.props.style.size / 1080) * 100}cqh`,
-              textShadow: "0 2px 8px rgba(0,0,0,.6)", opacity: fadeGain(t, playhead),
-            }}>
-            <span style={t.props.style.box ? { background: "rgba(0,0,0,.6)", padding: "0.15em 0.4em" } : {}}>{t.props.text}</span>
-          </div>
-        ))}
+        {texts.map((t) => <TitleView key={t.id} clip={t} playhead={playhead} doc={doc} />)}
         {doc.captions.filter((c) => playhead >= c.start && playhead < c.end).map((c, i) => (
           <div key={i} className="pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[3.2cqh] text-white" style={{ textShadow: "0 0 4px #000, 0 0 2px #000" }}>{c.text}</div>
         ))}
@@ -239,3 +231,35 @@ export function Preview({ doc, media, playhead, playing, onTime, bypassGrade = f
     </div>
   );
 }
+
+/** A title in the preview: same layout, styles and animation as the export (lib/titles.ts). */
+function TitleView({ clip, playhead, doc }: { clip: Clip; playhead: number; doc: Doc }) {
+  const { st, opacity, dx, dy, scale, reveal } = titleFrame(clip, playhead, (c) => end(c) - c.start);
+  const u = (px: number) => `${(px / 1080) * 100}cqh`;  // sizes are in 1080p pixels, like the export
+  const mainTxt = st.uppercase ? (clip.props.text || "").toUpperCase() : clip.props.text || "";
+  const subTxt = st.uppercase ? (st.sub || "").toUpperCase() : st.sub || "";
+  const shownMain = mainTxt.slice(0, reveal);
+  const shownSub = subTxt.slice(0, Math.max(0, reveal - mainTxt.length));
+  const weight = (s?: string | null) => (!s ? 700 : /black|heavy|extrabold|ultrabold/i.test(s) ? 900 : /bold|demi/i.test(s) ? 700 : /medium/i.test(s) ? 500 : /light|thin/i.test(s) ? 300 : 400);
+  const italic = (s?: string | null) => (s && /italic|oblique/i.test(s) ? "italic" : "normal");
+  const shadows = [st.shadow ? `0 ${u(4)} ${u(10)} rgba(0,0,0,.65)` : "", st.glow ? `0 0 ${u(st.size * 0.18)} ${st.glow_color}, 0 0 ${u(st.size * 0.35)} ${st.glow_color}` : ""].filter(Boolean).join(", ");
+  const line = (size: number, color: string, fs?: string | null): CSSProperties => ({
+    fontFamily: `"${st.font}", Inter, sans-serif`, fontWeight: weight(fs), fontStyle: italic(fs), fontSize: u(size), lineHeight: 1.18, color,
+    WebkitTextStroke: st.stroke ? `${u(st.stroke)} ${st.stroke_color}` : undefined, paintOrder: "stroke fill", textShadow: shadows || undefined, whiteSpace: "pre-wrap",
+  });
+  const tx = (clip.props.transform?.x || 0) / doc.timeline.width * 100 + dx;
+  const ty = (clip.props.transform?.y || 0) / doc.timeline.height * 100 + dy;
+  const vertical: CSSProperties = st.position === "top" ? { top: "8%" } : st.position === "bottom" ? { bottom: "8%" } : st.position === "lower_third" ? { top: "72%" } : { top: "50%" };
+  const centreY = st.position === "center" ? " translateY(-50%)" : "";
+  const horiz: CSSProperties = st.align === "left" ? { left: "6%", textAlign: "left" } : st.align === "right" ? { right: "6%", textAlign: "right" } : { left: 0, right: 0, textAlign: "center" };
+  const block: CSSProperties = st.box ? { background: st.box_color.length === 9 ? `#${st.box_color.slice(1, 7)}${st.box_color.slice(7)}` : st.box_color, padding: `${u(st.size * 0.35)}`, borderRadius: u(st.box_radius) } : {};
+  return (
+    <div className="pointer-events-none absolute" style={{ ...vertical, ...horiz, opacity, transform: `translate(${tx}cqw, ${ty}cqh)${centreY} scale(${scale})`, transformOrigin: "center", maxWidth: "88%", marginInline: st.align === "center" ? "auto" : undefined }}>
+      <div style={{ display: "inline-block", ...block }}>
+        {shownMain && <div style={line(st.size, st.color, st.font_style)}>{shownMain}</div>}
+        {shownSub && <div style={line(st.size * st.sub_scale, st.sub_color || st.color, st.sub_font_style || st.font_style)}>{shownSub}</div>}
+      </div>
+    </div>
+  );
+}
+

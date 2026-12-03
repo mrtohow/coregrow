@@ -1,9 +1,11 @@
 "use client";
 import { ArrowDown, ArrowUp, Link2, Plus, Trash2, Unlink } from "lucide-react";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Clip, Doc, findClip, Fit, FONTS, fits, frameAll, linkedIds, Mask, setSequenceSize, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
+import { Clip, Doc, findClip, Fit, fits, frameAll, linkedIds, Mask, setSequenceSize, moveTrack, removeTrack, toggleTransition, Track, unlink, updateClip, updateGroup } from "@/lib/cgproj";
 import { api, API_URL } from "@/lib/api";
 import { PROFILE_LABEL } from "@/lib/format";
+import { styleOf } from "@/lib/titles";
+import { TitleControls } from "./TitleControls";
 import { uploadFile } from "@/lib/upload";
 import { Badge, Button, Input, Label, Select, Textarea } from "../ui";
 
@@ -94,20 +96,10 @@ export function Inspector({ doc, clipId, trackId, media, luts, playhead, onChang
       </Section>
 
       {track.kind === "text" && (
-        <Section title="Title">
-          <Textarea value={p.text || ""} onChange={(e) => setP("text", e.target.value)} className="min-h-[60px]" />
-          <Select aria-label="Font" value={p.style.font} style={{ fontFamily: `"${p.style.font}", sans-serif` }} onChange={(e) => setP("style", { ...p.style, font: e.target.value })}>
-            {(FONTS.includes(p.style.font) ? FONTS : [p.style.font, ...FONTS]).map((x) => <option key={x} value={x}>{x}</option>)}
-          </Select>
-          <div className="grid grid-cols-2 gap-2">
-            <Select value={p.style.position} onChange={(e) => setP("style", { ...p.style, position: e.target.value })}>
-              {["top", "center", "lower_third", "bottom"].map((x) => <option key={x} value={x}>{x.replace("_", " ")}</option>)}
-            </Select>
-            <input type="color" aria-label="Colour" value={p.style.color.slice(0, 7)} onChange={(e) => setP("style", { ...p.style, color: e.target.value })} className="h-10 w-full rounded bg-transparent" />
-          </div>
-          <Slider label="Size" reset={64} value={p.style.size} min={16} max={200} onChange={(v) => setP("style", { ...p.style, size: v })} />
-          <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={p.style.box} onChange={(e) => setP("style", { ...p.style, box: e.target.checked })} /> Background box</label>
-        </Section>
+        <TitleControls clip={clip} width={doc.timeline.width} height={doc.timeline.height}
+          onText={(t) => setP("text", t)}
+          onStyle={(patch) => set((c) => ({ ...c, props: { ...c.props, style: { ...styleOf(c), ...patch } } }))}
+          onMove={(x, y) => set((c) => ({ ...c, props: { ...c.props, transform: { ...c.props.transform, x, y } } }))} />
       )}
 
       {visual && (

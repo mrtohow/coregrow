@@ -85,7 +85,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** Font family (grouped, each shown in its own face) and its styles: Regular, Bold, Italic, Light... */
-function FontPicker({ fonts, family, style, onChange }: {
+export function FontPicker({ fonts, family, style, onChange }: {
   fonts: { family: string; category: string; styles: string[] }[]; family: string; style: string; onChange: (family: string, style: string | null) => void;
 }) {
   const [q, setQ] = useState("");

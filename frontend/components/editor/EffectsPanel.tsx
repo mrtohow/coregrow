@@ -1,6 +1,8 @@
 "use client";
 import { ReactNode, useState } from "react";
-import { addText, Clip, Doc, findClip, FONTS, setTransition, toggleTransition, updateClip } from "@/lib/cgproj";
+import { addText, Clip, Doc, findClip, setTransition, TitleStyle, toggleTransition, updateClip } from "@/lib/cgproj";
+import { ANIMS_IN, ANIMS_OUT, styleOf, TEMPLATES, TITLE_DEFAULTS, TitleTemplate } from "@/lib/titles";
+import { useFonts } from "./TitleControls";
 import { Slider } from "./Inspector";
 
 /** The Effects library (left panel): transitions, title fonts, colours and video effects.
@@ -46,6 +48,8 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
   onChange: (d: Doc) => void; onSelect: (id: string) => void; onToast: (msg: string) => void;
 }) {
   const [dur, setDur] = useState(0.8);
+  const fonts = useFonts();
+  const [fq, setFq] = useState("");
   const f = selected ? findClip(doc, selected) : null;
   const clip = f?.clip || null;
   const isText = f?.track.kind === "text";
@@ -64,15 +68,26 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
     onToast(`${TRANSITIONS.find((t) => t[0] === type)?.[1]} added to the end of this clip`);
   }
 
-  function font(name: string) {
-    if (isText) return set((c) => ({ ...c, props: { ...c.props, style: { ...c.props.style, font: name } } }));
-    // nothing (or a non-title) selected: add a new title in this font at the playhead
+  /** Add a new title at the playhead with this look; returns the new clip id. */
+  function addTitle(text: string, style: Partial<TitleStyle>, length = 3) {
     const before = new Set(doc.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-    const next = addText(doc, playhead, "New title", { font: name });
-    onChange(next);
+    const next = addText(doc, playhead, text, { ...TITLE_DEFAULTS, ...style }, length);
     const added = next.tracks.flatMap((t) => t.clips).find((c) => !before.has(c.id));
+    onChange(next);
     if (added) onSelect(added.id);
+    return added?.id;
+  }
+  const setStyle = (patch: Partial<TitleStyle>) => set((c) => ({ ...c, props: { ...c.props, style: { ...styleOf(c), ...patch } } }));
+
+  function font(name: string) {
+    if (isText) return setStyle({ font: name, font_style: null });
+    addTitle("New title", { font: name });
     onToast(`Title added in ${name}. Change its words in Effect Controls`);
+  }
+  function template(t: TitleTemplate) {
+    if (isText) { setStyle({ ...TITLE_DEFAULTS, ...t.style }); onToast(`“${t.name}” look applied to this title`); return; }
+    addTitle(t.text, t.style, t.length);
+    onToast(`“${t.name}” added at the playhead. Change the words in Effect Controls`);
   }
 
   return (
@@ -96,11 +111,36 @@ export function EffectsPanel({ doc, selected, playhead, onChange, onSelect, onTo
         )}
       </Group>
 
-      <Group title="Fonts" hint={isText ? "Click a font for the selected title." : "Click a font to add a new title at the playhead."}>
+      <Group title="Title templates" hint={isText ? "Click to give the selected title this look and animation." : "Click to add a ready-made title at the playhead."}>
         <div className="grid grid-cols-2 gap-1.5">
-          {FONTS.map((name) => (
-            <button key={name} onClick={() => font(name)} style={{ fontFamily: `"${name}", sans-serif` }}
-              className={`${btn} truncate text-sm ${isText && clip?.props.style.font === name ? "border-brand-500 text-brand-300" : ""}`}>{name}</button>
+          {TEMPLATES.map((t) => (
+            <button key={t.name} onClick={() => template(t)} title={t.hint} className={`${btn} overflow-hidden`}>
+              <span className="block truncate text-sm" style={{ fontFamily: `"${t.style.font}", sans-serif`, fontStyle: /italic/i.test(t.style.font_style || "") ? "italic" : undefined,
+                fontWeight: /bold|black|heavy/i.test(t.style.font_style || t.style.font || "") ? 700 : 400, color: t.style.box ? undefined : t.style.color }}>{t.name}</span>
+              <span className="block truncate text-[10px] text-ink-400">{t.hint}</span>
+            </button>
+          ))}
+        </div>
+      </Group>
+
+      <Group title="Text animations" hint={isText ? "How the selected title comes in and goes out." : "Select a title on the timeline first."}>
+        <div className="grid grid-cols-2 gap-1.5">
+          {ANIMS_IN.filter(([k]) => k !== "none").map(([k, n]) => (
+            <button key={k} className={`${btn} ${isText && styleOf(clip!).anim_in === k ? "border-brand-500 text-brand-300" : ""}`}
+              onClick={() => isText ? setStyle({ anim_in: k, anim_out: k === "typewriter" ? "fade" : (ANIMS_OUT.some(([o]) => o === k) ? k as TitleStyle["anim_out"] : "fade") }) : onToast("Select a title on the timeline first")}>{n}</button>
+          ))}
+        </div>
+        {isText && (
+          <button className="text-[11px] text-ink-300 underline hover:text-ink-50" onClick={() => setStyle({ anim_in: "none", anim_out: "none" })}>No animation</button>
+        )}
+      </Group>
+
+      <Group title="Fonts" hint={isText ? "Click a font for the selected title. Styles (Bold, Italic…) are in Effect Controls." : "Click a font to add a new title at the playhead."}>
+        <input className="h-8 w-full rounded-lg border border-ink-700 bg-ink-850 px-2 text-xs" placeholder={`Search ${fonts.length} fonts…`} value={fq} onChange={(e) => setFq(e.target.value)} />
+        <div className="grid max-h-64 grid-cols-2 gap-1.5 overflow-y-auto">
+          {fonts.filter((f) => !fq || f.family.toLowerCase().includes(fq.toLowerCase())).map((f) => (
+            <button key={f.family} onClick={() => font(f.family)} title={`${f.family} · ${f.category}`} style={{ fontFamily: `"${f.family}", sans-serif` }}
+              className={`${btn} truncate text-sm ${isText && clip?.props.style.font === f.family ? "border-brand-500 text-brand-300" : ""}`}>{f.family}</button>
           ))}
         </div>
       </Group>

@@ -49,8 +49,18 @@ export type ClipProps = {
   gain_db: number; eq: { low: number; mid: number; high: number }; noise_reduction: number; speed: number; mask: Mask | null;
   transform: { x: number; y: number; scale: number; fit: Fit };
   grade: Grade; keyframes: Record<string, Keyframe[]>; text?: string | null;
-  style: { font: string; size: number; color: string; box: boolean; box_color: string; position: "top" | "center" | "bottom" | "lower_third" };
+  style: TitleStyle;
   label?: string | null;
+};
+/** A title's look and animation (see lib/titles.ts). Older projects may lack the newer fields. */
+export type TitleStyle = {
+  font: string; font_style?: string | null; size: number; color: string; box: boolean; box_color: string; box_radius: number;
+  position: "top" | "center" | "bottom" | "lower_third"; align: "left" | "center" | "right"; uppercase: boolean;
+  stroke: number; stroke_color: string; shadow: boolean; glow: boolean; glow_color: string;
+  sub?: string | null; sub_color?: string | null; sub_scale: number; sub_font_style?: string | null;
+  anim_in: "none" | "fade" | "slide_up" | "slide_down" | "slide_left" | "slide_right" | "pop" | "zoom_out" | "typewriter";
+  anim_out: "none" | "fade" | "slide_up" | "slide_down" | "slide_left" | "slide_right" | "pop" | "zoom_out";
+  anim_duration: number;
 };
 export type Effect = { type: string; params: Record<string, any>; enabled: boolean };
 export type Clip = { id: string; media_id: string | null; start: number; in_point: number; out_point: number; link?: string | null; props: ClipProps; effects: Effect[] };
@@ -91,7 +101,9 @@ export function defaultProps(): ClipProps {
     opacity: 1, volume: 1, fade_in: 0, fade_out: 0, gain_db: 0, eq: { low: 0, mid: 0, high: 0 }, noise_reduction: 0, speed: 1, mask: null,
     transform: { x: 0, y: 0, scale: 1, fit: "fit" },
     grade: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, highlights: 0, shadows: 0, skin_tone: 0, gamma: 1, input_profile: null, lut_id: null, wheels: neutralWheels() },
-    keyframes: {}, text: null, style: { font: "Inter", size: 64, color: "#FFFFFF", box: false, box_color: "#000000AA", position: "lower_third" }, label: null,
+    keyframes: {}, text: null, style: { font: "Inter", font_style: null, size: 64, color: "#FFFFFF", box: false, box_color: "#000000AA", box_radius: 12, position: "lower_third",
+      align: "center", uppercase: false, stroke: 0, stroke_color: "#000000", shadow: true, glow: false, glow_color: "#22D3EE", sub: null, sub_color: null,
+      sub_scale: 0.5, sub_font_style: null, anim_in: "none", anim_out: "none", anim_duration: 0.5 }, label: null,
   };
 }
 
@@ -279,12 +291,12 @@ export function autoSequence(d: Doc, m: MediaLike): { doc: Doc; changed: boolean
   return { doc: { ...d, timeline: { ...d.timeline, width: m.width, height: m.height, fps: m.fps }, export: { ...d.export, aspect } }, changed: true };
 }
 
-export function addText(d: Doc, at: number, text = "New title", style: Partial<ClipProps["style"]> = {}): Doc {
+export function addText(d: Doc, at: number, text = "New title", style: Partial<ClipProps["style"]> = {}, length = 3): Doc {
   let [doc, tid] = ensureTrack(clone(d), "text");
   const track = doc.tracks.find((t) => t.id === tid)!;
-  const start = findSlot(track, at, 3);
+  const start = findSlot(track, at, length);
   const props = defaultProps();
-  return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, { id: uid(), media_id: null, start, in_point: 0, out_point: 3, link: null, props: { ...props, text, style: { ...props.style, ...style } }, effects: [] }] }));
+  return mapTrack(doc, tid, (t) => ({ ...t, clips: [...t.clips, { id: uid(), media_id: null, start, in_point: 0, out_point: length, link: null, props: { ...props, text, style: { ...props.style, ...style } }, effects: [] }] }));
 }
 
 /** Title fonts that exist on both macOS and Windows (the export finds the same font file). */

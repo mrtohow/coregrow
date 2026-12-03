@@ -64,13 +64,33 @@ class Transform(BaseModel):
     fit: Literal["fit", "fill", "stretch"] = "fit"  # fit = letterbox/pillarbox, fill = crop to fill frame, stretch = distort to the frame
 
 
+TitleAnimIn = Literal["none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom_out", "typewriter"]
+TitleAnimOut = Literal["none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom_out"]
+
+
 class TextStyle(BaseModel):
     font: str = "Inter"
+    font_style: Optional[str] = None  # Bold, Italic, Light... (fonts installed on this computer)
     size: int = Field(64, ge=8, le=400)
     color: str = "#FFFFFF"
     box: bool = False
     box_color: str = "#000000AA"
+    box_radius: int = Field(12, ge=0, le=200)
     position: Literal["top", "center", "bottom", "lower_third"] = "lower_third"
+    align: Literal["left", "center", "right"] = "center"
+    uppercase: bool = False
+    stroke: int = Field(0, ge=0, le=40)
+    stroke_color: str = "#000000"
+    shadow: bool = True
+    glow: bool = False
+    glow_color: str = "#22D3EE"
+    sub: Optional[str] = None  # second, smaller line (a name's job title, a quote's author...)
+    sub_color: Optional[str] = None
+    sub_scale: float = Field(0.5, ge=0.2, le=1.5)
+    sub_font_style: Optional[str] = None
+    anim_in: TitleAnimIn = "none"
+    anim_out: TitleAnimOut = "none"
+    anim_duration: float = Field(0.5, ge=0.05, le=5)
 
 
 class EffectDoc(BaseModel):

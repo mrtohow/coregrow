@@ -474,24 +474,28 @@ def build_command(doc: CgProj, media_paths: Dict[str, str], plan: Dict[str, Any]
             continue
 
         if track.kind == "text":
+            from app.services import titles as titles_svc
             for c in track.clips:
-                if not c.props.text:
+                if not (c.props.text or c.props.style.sub):
                     continue
                 st = c.props.style
-                tf = tdir / f"{c.id}.txt"
-                tf.write_text(c.props.text)
-                size = int(st.size * H / 1080)
-                y = {"top": "h*0.08", "center": "(h-text_h)/2", "bottom": "h*0.88-text_h",
-                     "lower_third": "h*0.72"}[st.position]
-                box = f":box=1:boxcolor={_hex_to_ffcolor(st.box_color)}:boxborderw={int(size * 0.35)}" if st.box else ""
-                alpha = ""
-                if c.props.fade_in or c.props.fade_out:
-                    fi, fo = max(c.props.fade_in, 1e-3), max(c.props.fade_out, 1e-3)
-                    alpha = f":alpha='min(1,min((t-{c.start:.4f})/{fi:.4f},({c.end:.4f}-t)/{fo:.4f}))'"
+                dur = c.end - c.start
+                args_in, tx, ty, tw, th = titles_svc.write_inputs(
+                    st, c.props.text or "", W, H, c.props.transform.x, c.props.transform.y, dur, st.anim_duration, tdir, f"t{n}_{c.id[:8]}",
+                    fps=float(Fraction(fps)))
+                inputs.append(args_in)
+                idx = len(inputs) - 1
+                ex = titles_svc.anim_exprs(st, c.start, c.end, W, H, tx, ty)
+                chain = [f"[{idx}:v:0]fps={fps}", "format=rgba", "setpts=PTS-STARTPTS"]
+                chain += titles_svc.fades(st, c.props, dur, float(ex["a"]))
+                if c.props.opacity < 1:
+                    chain.append(f"colorchannelmixer=aa={c.props.opacity:.4f}")
+                chain += ["format=yuva444p10le", f"setpts=PTS+{c.start:.6f}/TB"]
+                filters.append(",".join(chain) + f"[t{n}]")
                 nxt = f"base{n + 1}"
                 filters.append(
-                    f"[{cur}]drawtext={_font_arg(st.font)}:textfile='{_esc(str(tf))}':fontsize={size}:fontcolor={_hex_to_ffcolor(st.color)}"
-                    f":x=(w-text_w)/2:y={y}{box}{alpha}:enable='between(t,{c.start:.4f},{c.end:.4f})'[{nxt}]")
+                    f"[{cur}][t{n}]overlay=x='{ex['x']}':y='{ex['y']}':eof_action=pass:eval=frame:format=yuv444p10"
+                    f":enable='between(t,{c.start:.4f},{c.end:.4f})'[{nxt}]")
                 cur = nxt
                 n += 1
             continue
