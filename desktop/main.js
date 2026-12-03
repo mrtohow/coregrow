@@ -7,6 +7,7 @@ const fs = require("fs");
 const http = require("http");
 const net = require("net");
 const path = require("path");
+const updater = require("./updater");
 
 const API_PORT = 47800;
 const WEB_PORT = 47801;
@@ -87,7 +88,10 @@ async function stopAll() {
 function menu() {
   const open = (p) => () => shell.openPath(p);
   const template = [
-    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+    ...(process.platform === "darwin" ? [{ label: app.name, submenu: [
+      { role: "about" }, ...updater.menuItems(menu), { type: "separator" },
+      { role: "services" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" },
+    ] }] : []),
     { role: "fileMenu" }, { role: "editMenu" },
     { label: "Go", submenu: [
       { label: "Back", accelerator: "CmdOrCtrl+[", click: () => goHistory(-1) },
@@ -103,6 +107,7 @@ function menu() {
         if (IS_WIN) spawn("notepad.exe", [f], { detached: true, stdio: "ignore" }).unref(); else shell.openPath(f);
       } },
       { label: "Open logs", click: open(logsDir) },
+      ...(process.platform === "darwin" ? [] : [{ type: "separator" }, ...updater.menuItems(menu)]),
       { label: "Open email outbox (dev mode emails)", click: () => { const o = path.join(dataDir, "work", "outbox"); fs.mkdirSync(o, { recursive: true }); shell.openPath(o); } },
       { type: "separator" },
       { label: "coregrow.co.uk", click: () => shell.openExternal("https://coregrow.co.uk") },
@@ -172,7 +177,7 @@ async function boot() {
     ev.preventDefault();
     if (isApi(url)) win.webContents.downloadURL(url); else if (/^https?:/.test(url)) shell.openExternal(url);
   });
-  win.once("ready-to-show", () => { win.show(); if (splash) { splash.destroy(); splash = null; } });
+  win.once("ready-to-show", () => { win.show(); if (splash) { splash.destroy(); splash = null; } updater.init(); });
   // trackpad swipe (macOS) and the mouse's back / forward buttons (Windows)
   win.on("swipe", (_e, dir) => { if (dir === "left") goHistory(-1); else if (dir === "right") goHistory(1); });
   win.on("app-command", (_e, cmd) => { if (cmd === "browser-backward") goHistory(-1); else if (cmd === "browser-forward") goHistory(1); });
@@ -186,6 +191,6 @@ let stopped = false;
 app.on("before-quit", (e) => {
   if (stopped || !primary) return;
   e.preventDefault();               // finish shutting the servers down first
-  stopAll().finally(() => { stopped = true; app.exit(0); });
+  stopAll().finally(() => { try { updater.onQuit(); } catch {} stopped = true; app.exit(0); });
 });
 process.on("exit", () => { for (const c of children) if (c.exitCode === null) signal(c, "SIGKILL"); });

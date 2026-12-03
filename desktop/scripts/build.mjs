@@ -8,6 +8,7 @@
 // Env overrides: PYTHON (interpreter with backend requirements + PyInstaller), FFMPEG_DIR (folder with
 // ffmpeg/ffprobe; otherwise vendor/ffmpeg/<platform>-<arch>, fetched automatically).
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,6 +92,25 @@ console.log("==> bundle ready in desktop/build");
 if (has("package")) {
   console.log("==> installer");
   const target = IS_WIN ? ["--win", `--${ARCH}`] : ["--mac", `--${ARCH}`];
-  run(npx, ["electron-builder", ...target, "--publish", "never"], { cwd: DESK, env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" } });
-  for (const f of fs.readdirSync(path.join(DESK, "dist"))) if (/\.(dmg|exe)$/.test(f)) console.log(`   dist/${f}`);
+  // Signing happens only when a certificate is provided (see desktop/RELEASING.md):
+  //   macOS:   CSC_LINK (+ CSC_KEY_PASSWORD) = Developer ID Application certificate; notarised when
+  //            APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID (or APPLE_API_KEY...) are set too.
+  //   Windows: WIN_CSC_LINK (+ WIN_CSC_KEY_PASSWORD) = code-signing certificate.
+  // Without one, macOS builds are ad-hoc signed ("-"), which Apple-chip Macs need to open the app at all.
+  const macCert = !IS_WIN && !!process.env.CSC_LINK;
+  const notarise = macCert && !!(process.env.APPLE_ID || process.env.APPLE_API_KEY);
+  const winCert = IS_WIN && !!(process.env.WIN_CSC_LINK || process.env.CSC_LINK);
+  const cfg = IS_WIN ? [] : macCert ? [`-c.mac.notarize=${notarise}`] : ["-c.mac.identity=null", "-c.mac.hardenedRuntime=false", "-c.mac.notarize=false", "-c.afterPack=scripts/adhoc-sign.cjs"];
+  console.log(`   signing: ${IS_WIN ? (winCert ? "Windows certificate" : "none") : macCert ? `Developer ID${notarise ? " + notarisation" : " (not notarised)"}` : "ad-hoc (unsigned)"}`);
+  const env = { ...process.env };
+  if (!macCert && !winCert) env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+  run(npx, ["electron-builder", ...target, ...cfg, "--publish", "never"], { cwd: DESK, env });
+  // a checksum next to every installer: the in-app updater refuses a download that doesn't match
+  for (const f of fs.readdirSync(path.join(DESK, "dist"))) {
+    if (!/\.(dmg|exe)$/.test(f)) continue;
+    const file = path.join(DESK, "dist", f);
+    const sum = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    fs.writeFileSync(`${file}.sha256`, `${sum}  ${f}\n`);
+    console.log(`   dist/${f}  (sha256 ${sum.slice(0, 12)}…)`);
+  }
 }

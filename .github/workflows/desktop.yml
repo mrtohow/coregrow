@@ -73,10 +73,32 @@ jobs:
           npm test
           npx tsc --noEmit
 
+      - name: Updater tests
+        run: node --test desktop/tests/*.test.js
+
+      - name: Version from the tag (v1.2.3 -> 1.2.3)
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: desktop
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
+
+      # Signing is optional: add these repository secrets to sign (and notarise) — see desktop/RELEASING.md.
+      # When they are empty the build is unsigned (macOS: ad-hoc signed), exactly as before.
       - name: Build app and installer
         env:
           PYTHON: python
-        run: node desktop/scripts/build.mjs --package --arch ${{ matrix.arch }}
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERT_P12_BASE64 || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERT_PASSWORD || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CERT_P12_BASE64 }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          # empty secrets must not count as "a certificate was given"
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do
+            [ -z "${!v}" ] && unset "$v"
+          done
+          node desktop/scripts/build.mjs --package --arch ${{ matrix.arch }}
 
       - name: Smoke test the bundled server
         run: node desktop/scripts/smoke.mjs
@@ -87,6 +109,7 @@ jobs:
           path: |
             desktop/dist/*.dmg
             desktop/dist/*.exe
+            desktop/dist/*.sha256
           if-no-files-found: error
 
       - name: Attach to release
@@ -96,3 +119,4 @@ jobs:
           files: |
             desktop/dist/*.dmg
             desktop/dist/*.exe
+            desktop/dist/*.sha256

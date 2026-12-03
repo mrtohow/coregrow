@@ -2,7 +2,7 @@
   "name": "coregrow-ai-desktop",
   "productName": "Coregrow AI",
   "version": "1.0.0",
-  "description": "Coregrow AI \u2014 private AI digital workforce, running on your own computer.",
+  "description": "Coregrow AI — private AI digital workforce, running on your own computer.",
   "author": "Coregrow",
   "private": true,
   "main": "main.js",
@@ -10,7 +10,9 @@
     "start": "electron .",
     "build": "node scripts/build.mjs",
     "dist": "node scripts/build.mjs --package",
-    "fetch-ffmpeg": "node scripts/fetch-ffmpeg.mjs"
+    "fetch-ffmpeg": "node scripts/fetch-ffmpeg.mjs",
+    "test": "node --test tests/*.test.js",
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "electron": "33.2.1",
@@ -26,6 +28,8 @@
     },
     "files": [
       "main.js",
+      "updater.js",
+      "update-core.js",
       "splash.html",
       "package.json"
     ],
@@ -50,8 +54,10 @@
         "dmg"
       ],
       "icon": "assets/icon.icns",
-      "identity": null,
-      "hardenedRuntime": false
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "assets/entitlements.mac.plist",
+      "entitlementsInherit": "assets/entitlements.mac.plist"
     },
     "dmg": {
       "title": "Coregrow AI",
