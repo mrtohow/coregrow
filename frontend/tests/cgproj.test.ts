@@ -348,3 +348,28 @@ test("speed ramps: lengths match the export, splitting keeps every frame in plac
   assert.equal(g[0].clips[0].props.transform.scale, 0.3);
   assert.equal(g[0].clips[0].props.label, "sticker-emoji-1f525");
 });
+
+test("multi-select: select all, move together, delete together", async () => {
+  const { allClipIds, deleteClips, moveClips, expandSelection } = await import("../lib/cgproj.ts");
+  let d = addMedia(empty(), clipVid, 0, "linked");
+  d = addMedia(d, clipVid, 10, "linked");
+  d = addText(d, 2);
+  const ids = allClipIds(d);
+  assert.equal(ids.length, 5);  // 2 video + 2 linked audio + 1 title
+  // picking one video clip brings its own sound along
+  const v = d.tracks.find((t) => t.kind === "video")!.clips[0];
+  assert.equal(expandSelection(d, [v.id]).length, 2);
+  // everything moves by the same amount; nothing can go before 0
+  const moved = moveClips(d, ids, 3);
+  assert.deepEqual(moved.tracks.flatMap((t) => t.clips.map((c) => c.start)).sort((a, b) => a - b),
+    d.tracks.flatMap((t) => t.clips.map((c) => c.start + 3)).sort((a, b) => a - b));
+  const back = moveClips(moved, ids, -100);
+  assert.equal(Math.min(...back.tracks.flatMap((t) => t.clips.map((c) => c.start))), 0);
+  // moving just the first clip onto the second is refused
+  assert.equal(moveClips(d, [v.id], 5), d);
+  // delete them all (ripple too)
+  assert.equal(deleteClips(d, ids).tracks.flatMap((t) => t.clips).length, 0);
+  const second = d.tracks.find((t) => t.kind === "video")!.clips.find((c) => c.start === 10)!;
+  const rip = deleteClips(d, [v.id], true);
+  assert.equal(findClip(rip, second.id)!.clip.start, 0);
+});

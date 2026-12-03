@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Eye, EyeOff, Link2, Lock, Unlock, Volume2, VolumeX } from "lucide-react";
 import { DragEvent, PointerEvent as RPointerEvent, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { Clip, Doc, dur, end, linkedIds, moveClip, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
+import { Clip, Doc, dur, end, expandSelection, linkedIds, moveClip, moveClips, snap, speedOf, Track, trimClip, updateGroup, MARKER_COLOURS, removeMarker, updateMarker } from "@/lib/cgproj";
 import { tc } from "@/lib/format";
 
 export const MEDIA_MIME = "application/x-coregrow-media";
@@ -52,6 +52,8 @@ function Waveform({ clip, mediaId, width, height }: { clip: Clip; mediaId: strin
 
 type Props = {
   doc: Doc; media: Record<string, any>; zoom: number; playhead: number; selected: string | null; selectedTrack: string | null;
+  /** every selected clip (box select, ⇧/⌘-click, ⌘A); `selected` is the one shown in Effect Controls */
+  selection: string[]; onSelectMany: (ids: string[]) => void;
   fpsNum: number; snapOn: boolean; tool?: "select" | "razor"; onRazor?: (clipId: string, t: number) => void;
   onChange: (d: Doc, commit?: boolean) => void; onSelect: (id: string | null) => void; onSelectTrack: (id: string | null) => void;
   onSeek: (t: number) => void; onDropMedia: (mediaId: string, at: number, trackId: string | null) => void;
@@ -63,11 +65,66 @@ type Props = {
 const HKEY = "cg-track-heights";
 const loadHeights = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(HKEY) || "{}"); } catch { return {}; } };
 
-export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, rowScale = 1 }: Props) {
+export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, selection, onSelectMany, fpsNum, snapOn, tool = "select", onRazor, onChange, onSelect, onSelectTrack, onSeek, onDropMedia, rowScale = 1 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const total = Math.max(30, ...doc.tracks.flatMap((t) => t.clips.map(end))) + 10;
   const width = total * zoom;
-  const drag = useRef<{ id: string; mode: "move" | "in" | "out"; x0: number; base: Doc; start0: number } | null>(null);
+  const drag = useRef<{ id: string; mode: "move" | "in" | "out"; x0: number; base: Doc; start0: number; group?: string[] } | null>(null);
+  // dragging the playhead (ruler or the red line) and drawing a selection box on empty track space
+  const scrub = useRef(false);
+  const box = useRef<{ x0: number; y0: number; add: string[]; moved: boolean } | null>(null);
+  const [boxRect, setBoxRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const contentXY = (e: { clientX: number; clientY: number }) => {
+    const r = ref.current!.getBoundingClientRect();
+    return { x: e.clientX - r.left + ref.current!.scrollLeft, y: e.clientY - r.top + ref.current!.scrollTop };
+  };
+  function startScrub(e: RPointerEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    scrub.current = true;
+    onSeek(snapScrub(timeAt(e.clientX), e.shiftKey));
+  }
+  // ⇧ while scrubbing snaps the playhead to clip edges and markers
+  const snapScrub = (t: number, on: boolean) => (on ? snap(doc, t, 10 / zoom, undefined, (doc.markers || []).map((m) => m.t)) : t);
+  function startBox(e: RPointerEvent) {
+    if (e.button !== 0) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const add = e.shiftKey || e.metaKey || e.ctrlKey ? selection : [];
+    const p0 = contentXY(e);
+    box.current = { x0: p0.x, y0: p0.y, add, moved: false };
+  }
+  function moveBox(e: RPointerEvent) {
+    const b = box.current;
+    if (!b) return false;
+    const p = contentXY(e);
+    if (!b.moved && Math.hypot(p.x - b.x0, p.y - b.y0) < 4) return true;
+    b.moved = true;
+    const rect = { x: Math.min(p.x, b.x0), y: Math.min(p.y, b.y0), w: Math.abs(p.x - b.x0), h: Math.abs(p.y - b.y0) };
+    setBoxRect(rect);
+    // hit-test against the clips on screen
+    const cr = ref.current!.getBoundingClientRect();
+    const sx = ref.current!.scrollLeft, sy = ref.current!.scrollTop;
+    const hits: string[] = [];
+    ref.current!.querySelectorAll<HTMLElement>("[data-clip]").forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.left - cr.left + sx, y = r.top - cr.top + sy;
+      if (x < rect.x + rect.w && x + r.width > rect.x && y < rect.y + rect.h && y + r.height > rect.y) hits.push(el.dataset.clip!);
+    });
+    onSelectMany([...new Set([...b.add, ...hits])]);
+    return true;
+  }
+  function endBox(e: RPointerEvent) {
+    const b = box.current;
+    if (!b) return false;
+    box.current = null;
+    setBoxRect(null);
+    if (!b.moved) {  // a plain click on empty space: move the playhead there and clear the selection
+      if (!b.add.length) onSelect(null);
+      onSeek(timeAt(e.clientX));
+    }
+    return true;
+  }
   const [dropAt, setDropAt] = useState<{ t: number; track: string | null } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [markerEdit, setMarkerEdit] = useState<number | null>(null);
@@ -107,15 +164,30 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
 
   function onPointerDown(e: RPointerEvent, id: string, mode: "move" | "in" | "out", start0: number) {
     e.stopPropagation();
+    if (mode === "move" && (e.shiftKey || e.metaKey || e.ctrlKey)) {  // add to / remove from the selection
+      const ids = linkedIds(doc, id);
+      onSelectMany(selection.includes(id) ? selection.filter((x) => !ids.includes(x)) : [...selection, id]);
+      return;
+    }
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    onSelect(id);
-    drag.current = { id, mode, x0: e.clientX, base: doc, start0 };
+    const group = mode === "move" && selection.length > 1 && selection.includes(id) ? selection : undefined;
+    if (group) onSelectMany(group); else onSelect(id);
+    drag.current = { id, mode, x0: e.clientX, base: doc, start0, group };
   }
   function onPointerMove(e: RPointerEvent) {
     if (moveResize(e)) return;
+    if (scrub.current) { onSeek(snapScrub(timeAt(e.clientX), e.shiftKey)); return; }
+    if (moveBox(e)) return;
     const d = drag.current;
     if (!d) return;
     const dt = (e.clientX - d.x0) / zoom;
+    if (d.group) {  // several clips: all move by the same time, each on its own track
+      const ign = expandSelection(d.base, d.group);
+      const raw = d.start0 + dt;
+      const s = snapOn ? snap(d.base, raw, 8 / zoom, ign, [playhead, ...(d.base.markers || []).map((x) => x.t)]) : raw;
+      onChange(moveClips(d.base, d.group, s - d.start0), false);
+      return;
+    }
     if (d.mode === "move") {
       const raw = d.start0 + dt;
       const s = snapOn ? snap(d.base, raw, 8 / zoom, linkedIds(d.base, d.id), [playhead, ...(d.base.markers || []).map((x) => x.t)]) : raw;
@@ -127,8 +199,10 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
       onChange(trimClip(d.base, d.id, d.mode, dt, m?.kind === "image" || f.props.freeze ? null : m?.duration_s), false);
     }
   }
-  function onPointerUp() {
+  function onPointerUp(e: RPointerEvent) {
     if (endResize()) return;
+    if (scrub.current) { scrub.current = false; return; }
+    if (endBox(e)) return;
     if (drag.current) onChange(doc, true);
     drag.current = null;
   }
@@ -162,7 +236,8 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
       onDragOver={(e) => laneDragOver(e, null)} onDrop={(e) => laneDrop(e, null)} onDragLeave={(e) => { if (e.currentTarget === e.target) setDropAt(null); }}>
       <div style={{ width: width + HEAD }} className="relative min-h-full">
         {/* ruler */}
-        <div className="sticky top-0 z-20 flex h-7 border-b border-ink-700 bg-ink-900" onPointerDown={(e) => onSeek(timeAt(e.clientX))}>
+        <div className="sticky top-0 z-20 flex h-7 border-b border-ink-700 bg-ink-900" onPointerDown={startScrub}
+          title="Click or drag to move the playhead (hold ⇧ to snap to clip edges and markers)">
           <div className="sticky left-0 z-10 shrink-0 border-r border-ink-700 bg-ink-900 px-2 py-1.5 font-mono text-[10px] text-brand-300" style={{ width: HEAD }}>{tc(playhead, fpsNum)}</div>
           <div className="relative flex-1 cursor-col-resize">
             {ticks.map((s) => (
@@ -231,7 +306,7 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
                 </div>
               </div>
               <div data-lane={t.id} className={clsx("relative flex-1", dim && "opacity-40", dropAt?.track === t.id && "bg-brand-500/10")}
-                onPointerDown={(e) => { onSelect(null); onSeek(timeAt(e.clientX)); }}
+                onPointerDown={(e) => { if (e.target === e.currentTarget) startBox(e); }}
                 onDragOver={(e) => { e.stopPropagation(); laneDragOver(e, t.id); }} onDrop={(e) => laneDrop(e, t.id)}>
                 {t.clips.map((c) => {
                   const m = c.media_id ? media[c.media_id] : null;
@@ -239,9 +314,10 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
                   const w = Math.max(4, dur(c) * zoom);
                   const sp = speedOf(c);
                   return (
-                    <div key={c.id} data-lane={t.id}
+                    <div key={c.id} data-lane={t.id} data-clip={c.id}
                       className={clsx("absolute top-1 bottom-1 overflow-hidden rounded-md border text-[10px] text-white shadow", tool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing", COLOR[t.kind],
-                        selected === c.id ? "ring-2 ring-white" : linkedSel.includes(c.id) && "ring-1 ring-white/60", t.locked && "cursor-not-allowed opacity-70")}
+                        selected === c.id || selection.includes(c.id) ? "ring-2 ring-white" : linkedSel.includes(c.id) && "ring-1 ring-white/60",
+                        selection.length > 1 && selection.includes(c.id) && "brightness-125", t.locked && "cursor-not-allowed opacity-70")}
                       style={{ left: c.start * zoom, width: w }}
                       onPointerDown={(e) => {
                         if (t.locked) return;
@@ -295,9 +371,15 @@ export function Timeline({ doc, media, zoom, playhead, selected, selectedTrack, 
         {(doc.markers || []).map((mk, i) => (
           <div key={i} className="pointer-events-none absolute top-7 bottom-0 z-20 w-px opacity-40" style={{ left: HEAD + mk.t * zoom, background: mk.color }} />
         ))}
-        {/* playhead */}
+        {/* selection box */}
+        {boxRect && <div className="pointer-events-none absolute z-40 rounded-sm border border-brand-300 bg-brand-400/15"
+          style={{ left: boxRect.x, top: boxRect.y, width: boxRect.w, height: boxRect.h }} />}
+        {/* playhead: drag its head or the line itself */}
         <div className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-red-500" style={{ left: HEAD + playhead * zoom }}>
-          <div className="absolute -left-1.5 top-0 h-3 w-3 rotate-45 bg-red-500" />
+          <div className="pointer-events-auto absolute -left-2 top-0 flex h-7 w-4 cursor-ew-resize justify-center" onPointerDown={startScrub} title="Drag to move the playhead">
+            <div className="mt-0.5 h-3.5 w-3 rounded-b-[3px] bg-red-500 shadow" style={{ clipPath: "polygon(0 0,100% 0,100% 60%,50% 100%,0 60%)" }} />
+          </div>
+          {tool === "select" && <div className="pointer-events-auto absolute -left-[2px] top-7 bottom-0 w-[5px] cursor-ew-resize" onPointerDown={startScrub} />}
         </div>
       </div>
     </div>

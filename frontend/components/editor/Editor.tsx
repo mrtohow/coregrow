@@ -1,6 +1,6 @@
 "use client";
 import {
-  ArrowLeft, BetweenHorizontalStart, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
+  ArrowLeft, BetweenHorizontalStart, Smile, Wand2, Subtitles, Clapperboard, FileDown, FolderOpen, Maximize2, Palette, Rocket, Captions, Keyboard, Layers, Link2, MousePointer2, SquareSplitHorizontal, Unlink, Clock, Copy, Download, FileUp, History, Magnet, Pause, Play, Plus, RectangleHorizontal, RectangleVertical, Redo2, Save, Scissors, Square, Sparkles, Trash2, Type, Undo2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -8,7 +8,7 @@ import { API_URL, api, useApi } from "@/lib/api";
 import { filesFromDrop, hasFiles, useUploader } from "@/lib/upload";
 import {
   addAdjustment, addMedia, addOverlay, addText, addTrack, AudioMode, end, autoSequence, ClipboardItem, copyClips, deleteClip, Doc, docDuration, dropMedia,
-  duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
+  allClipIds, deleteClips, duplicateClip, fillEnlargement, findClip, linkCandidates, linkClips, linkedIds, splitAllAt, normalise, Orientation, orientationOf, pasteClips, setOrientation, setSequenceSize, splitClip, unlink, addMarker } from "@/lib/cgproj";
 import { TaskView, useAgentRun } from "../TaskView";
 import { Button, DeleteButton, ErrorBox, Loading, Select, Textarea } from "../ui";
 import { timecode } from "@/lib/format";
@@ -40,6 +40,8 @@ export function Editor({ projectId }: { projectId: string }) {
   const [future, setFuture] = useState<Doc[]>([]);
   const [saved, setSaved] = useState<Doc | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  // several clips selected at once (box select, ⇧/⌘-click, ⌘A); `selected` is the one Effect Controls shows
+  const [selection, setSelection] = useState<string[]>([]);
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -84,7 +86,7 @@ export function Editor({ projectId }: { projectId: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
-  const [panel, setPanel] = useState<"media" | "effects" | "text" | "stickers" | "ai" | "captions">("media");
+  const [panel, setPanel] = useState<PanelId>("media");
   const [page, setPage] = useState<Page>("edit");
   const goPage = (pg: Page) => { setPage(pg); setShowExport(false); try { localStorage.setItem("cg-editor-page", pg); } catch {} };
   useEffect(() => { const v = localStorage.getItem("cg-editor-page") as Page | null; if (v && PAGES.some(([p]) => p === v)) setPage(v); }, []);
@@ -220,6 +222,15 @@ export function Editor({ projectId }: { projectId: string }) {
     if (parts.length) setToast(parts.join(" · "));
   }, [media, playhead, audioMode, change]);
 
+  const liveSel = doc ? selection.filter((id) => findClip(doc, id)) : [];
+  const sel = liveSel.length ? liveSel : selected ? [selected] : [];
+  const selectOne = (id: string | null) => { setSelected(id); setSelection(id ? [id] : []); };
+  const selectMany = (ids: string[]) => {
+    setSelection(ids);
+    setSelected(ids.length ? (selected && ids.includes(selected) ? selected : ids[ids.length - 1]) : null);
+    if (ids.length) setSelectedTrack(null);
+  };
+
   // keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -241,8 +252,9 @@ export function Editor({ projectId }: { projectId: string }) {
       if (page !== "edit" && !(mod && (k === "z" || k === "s")) && ![" ", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
       if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (mod && k === "s") { e.preventDefault(); save().catch(() => {}); }
-      else if (mod && k === "c" && selected && doc) { e.preventDefault(); setClipboard(copyClips(doc, [selected])); setToast("Copied"); }
-      else if (mod && k === "x" && selected && doc) { e.preventDefault(); setClipboard(copyClips(doc, [selected])); change(deleteClip(doc, selected)); setSelected(null); }
+      else if (mod && k === "a" && doc) { e.preventDefault(); const ids = allClipIds(doc); selectMany(ids); setToast(`${ids.length} clip${ids.length === 1 ? "" : "s"} selected · drag any of them to move them all · Del deletes · Esc clears`); }
+      else if (mod && k === "c" && sel.length && doc) { e.preventDefault(); setClipboard(copyClips(doc, sel)); setToast(sel.length > 1 ? `Copied ${sel.length} clips` : "Copied"); }
+      else if (mod && k === "x" && sel.length && doc) { e.preventDefault(); setClipboard(copyClips(doc, sel)); change(deleteClips(doc, sel)); selectOne(null); }
       else if (mod && k === "v" && clipboard.length && doc) { e.preventDefault(); change(pasteClips(doc, clipboard, playhead)); }
       else if (mod && k === "d" && selected && doc) { e.preventDefault(); change(duplicateClip(doc, selected)); }
       else if (mod && k === "l" && selected && doc) { e.preventDefault(); toggleLink(); }
@@ -263,8 +275,8 @@ export function Editor({ projectId }: { projectId: string }) {
       else if (k === "-") setZoom((z) => Math.max(4, z / 1.5));
       else if (k === "\\") fitZoom();
       else if (k === "?") setShowKeys((v) => !v);
-      else if (e.key === "Escape") { setTool("select"); setShowKeys(false); }
-      else if ((e.key === "Delete" || e.key === "Backspace") && selected && doc) { change(deleteClip(doc, selected, e.shiftKey || e.altKey)); setSelected(null); }
+      else if (e.key === "Escape") { setTool("select"); setShowKeys(false); selectOne(null); }
+      else if ((e.key === "Delete" || e.key === "Backspace") && sel.length && doc) { change(deleteClips(doc, sel, e.shiftKey || e.altKey)); selectOne(null); }
       else if (e.key === "ArrowLeft") setPlayhead((t) => Math.max(0, t - (e.shiftKey ? 1 : 1 / fpsNum)));
       else if (e.key === "ArrowRight") setPlayhead((t) => t + (e.shiftKey ? 1 : 1 / fpsNum));
       else if (e.key === "Home") setPlayhead(0);
@@ -375,7 +387,7 @@ export function Editor({ projectId }: { projectId: string }) {
         <Button size="sm" variant="ghost" onClick={redo} disabled={!future.length} title="Redo (⇧⌘Z)"><Redo2 className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(splitClip(doc, selected, playhead))} title="Cut at playhead (⌘K)"><Scissors className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!selected} onClick={() => doc && selected && change(duplicateClip(doc, selected))} title="Duplicate (⌘D) · copy ⌘C · paste ⌘V"><Copy className="h-4 w-4" /></Button>
-        <Button size="sm" variant="ghost" disabled={!selected} onClick={() => { if (doc && selected) { change(deleteClip(doc, selected)); setSelected(null); } }} title="Delete (Del, ⇧Del ripple)"><Trash2 className="h-4 w-4" /></Button>
+        <Button size="sm" variant="ghost" disabled={!sel.length} onClick={() => { if (doc && sel.length) { change(deleteClips(doc, sel)); selectOne(null); } }} title="Delete (Del, ⇧Del ripple)"><Trash2 className="h-4 w-4" /></Button>
         <Button size="sm" variant="ghost" disabled={!doc} onClick={() => doc && change(addText(doc, playhead))} title="Add title"><Type className="h-4 w-4" /></Button>
         <Select className="h-8 !w-auto py-0 text-xs" value="" aria-label="Add track" onChange={(e) => {
           const v = e.target.value;
@@ -442,14 +454,24 @@ export function Editor({ projectId }: { projectId: string }) {
           </aside>
         </div>
       ) : (
-        <div ref={gridRef} className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)_300px]"
+        <div ref={gridRef} className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)_300px]"
           style={{ gridTemplateRows: `minmax(0,1fr) ${tlHeight ? `${tlHeight}px` : "minmax(200px,40%)"}` }}>
           {/* left panel */}
-          <aside className="row-span-1 hidden min-h-0 flex-col border-r border-ink-700 bg-ink-900 lg:flex">
-            <div className="flex border-b border-ink-700 text-xs">
-              {(["media", "effects", "text", "stickers", "ai", "captions"] as const).map((p) => (
-                <button key={p} onClick={() => setPanel(p)} className={`flex-1 py-2 capitalize ${panel === p ? "border-b-2 border-brand-500 text-ink-50" : "text-ink-300"}`}>{p === "ai" ? "AI editor" : p}</button>
+          <aside className="row-span-1 hidden min-h-0 border-r border-ink-700 bg-ink-900 lg:flex">
+            {/* tool rail: one icon per panel, like the side bar in Premiere / CapCut */}
+            <nav aria-label="Editor panels" className="flex w-[60px] shrink-0 flex-col items-stretch gap-0.5 border-r border-ink-700 bg-ink-950 py-1.5">
+              {PANELS.map(({ id, label, icon: Icon, hint }) => (
+                <button key={id} onClick={() => setPanel(id)} title={hint} aria-pressed={panel === id}
+                  className={`group relative mx-1 flex flex-col items-center gap-0.5 rounded-md py-2 text-[10px] font-medium transition-colors ${panel === id ? "bg-ink-800 text-ink-50" : "text-ink-400 hover:bg-ink-900 hover:text-ink-100"} ${id === "ai" ? "mt-auto" : ""}`}>
+                  {panel === id && <span className="absolute -left-1 top-2 bottom-2 w-0.5 rounded bg-brand-400" />}
+                  <Icon className={`h-[18px] w-[18px] ${panel === id ? "text-brand-300" : ""}`} />
+                  {label}
+                </button>
               ))}
+            </nav>
+            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex h-9 shrink-0 items-center border-b border-ink-700 px-3 text-xs font-semibold text-ink-50">
+              {PANELS.find((x) => x.id === panel)?.title}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
               {panel === "media" && <MediaPanel projectId={projectId} uploader={uploader} media={mediaQ.data || []} onChanged={mediaQ.reload} onAdd={(m) => placeMedia(m.id, null, null)} />}
@@ -468,6 +490,7 @@ export function Editor({ projectId }: { projectId: string }) {
               {panel === "stickers" && <StickersPanel projectId={projectId} media={mediaQ.data || []} onToast={setToast}
                 onPlace={(m) => { const cur = docRef.current; if (cur) { change(addOverlay(cur, m, playhead)); mediaQ.reload(); } }} />}
               {panel === "captions" && <CaptionsPanel doc={doc} playhead={playhead} onChange={change} />}
+            </div>
             </div>
           </aside>
           {/* preview */}
@@ -495,15 +518,15 @@ export function Editor({ projectId }: { projectId: string }) {
               className="absolute inset-x-0 -top-1.5 z-30 h-3 cursor-row-resize hover:bg-brand-500/30" />
             <TimelineTools tool={tool} setTool={setTool} selectedLinked={!!(selected && doc && findClip(doc, selected)?.clip.link)} hasSelection={!!selected}
               snapOn={snapOn} onSnap={() => setSnapOn(!snapOn)} onCut={() => cutAtPlayhead(false)} onCutAll={() => cutAtPlayhead(true)} onLink={toggleLink}
-              onRippleDelete={() => { if (doc && selected) { change(deleteClip(doc, selected, true)); setSelected(null); } }}
+              onRippleDelete={() => { if (doc && sel.length) { change(deleteClips(doc, sel, true)); selectOne(null); } }}
               onAdjustment={() => doc && change(addAdjustment(doc, playhead))} onTitle={() => doc && change(addText(doc, playhead))}
               onZoom={(f) => setZoom((z) => Math.min(400, Math.max(4, z * f)))} showKeys={showKeys} setShowKeys={setShowKeys}
               zoom={zoom} setZoom={setZoom} onFit={fitZoom} rowScale={rowScale} setRowScale={saveScale} />
             <div ref={tlRef} className="min-h-0 flex-1">
-            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} fpsNum={fpsNum} snapOn={snapOn} rowScale={rowScale}
+            <Timeline doc={doc} media={media} zoom={zoom} playhead={playhead} selected={selected} selectedTrack={selectedTrack} selection={sel} onSelectMany={selectMany} fpsNum={fpsNum} snapOn={snapOn} rowScale={rowScale}
               tool={tool} onRazor={(id, t) => { if (doc) { change(splitClip(doc, id, t)); setSelected(id); } }}
-              onChange={change} onSelect={(id) => { setSelected(id); if (id) setSelectedTrack(null); }}
-              onSelectTrack={(id) => { setSelectedTrack(id); setSelected(null); }}
+              onChange={change} onSelect={(id) => { selectOne(id); if (id) setSelectedTrack(null); }}
+              onSelectTrack={(id) => { setSelectedTrack(id); selectOne(null); }}
               onSeek={(t) => { setPlaying(false); setPlayhead(t); }} onDropMedia={(id, at, tid) => placeMedia(id, at, tid)} />
             </div>
           </div>
@@ -653,7 +676,7 @@ function OrientationSwitch({ doc, media, onChange }: { doc: Doc; media: Record<s
 
 
 const KEYS: [string, string][] = [
-  ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
+  ["V", "Selection tool"], ["C", "Razor tool (click a clip to cut)"], ["⌘A", "Select every clip"], ["⇧-click / ⌘-click", "Add or remove a clip from the selection"], ["Drag on empty track space", "Draw a box to select clips"], ["Drag the ruler or red playhead", "Scrub (hold ⇧ to snap)"], ["Esc", "Clear the selection"], ["⌘K", "Cut selected clip at playhead"], ["⇧⌘K", "Cut all tracks at playhead"],
   ["⌘L", "Link / unlink video and its audio"], ["⌫", "Delete"], ["⌥⌫ / ⇧⌫", "Ripple delete (close the gap)"], ["S", "Snapping on/off"],
   ["T", "Add title"], ["M", "Add marker at playhead"], ["⇧M", "Jump to next marker"], ["Space", "Play / pause"], ["⌘F", "Full-screen viewer (Esc to leave)"], ["← →", "One frame (⇧ one second)"], ["Home / End", "Start / end"],
   ["= / -", "Zoom in / out"], ["\\", "Fit the sequence in view"], ["⌘C ⌘X ⌘V", "Copy, cut, paste"], ["⌘D", "Duplicate"], ["⌘Z ⇧⌘Z", "Undo / redo"], ["⌘S", "Save"], ["?", "This list"],
@@ -779,3 +802,13 @@ function ExchangeCard({ timelineId, report, onImport, onClearReport }: { timelin
     </div>
   );
 }
+
+type PanelId = "media" | "effects" | "text" | "stickers" | "captions" | "ai";
+const PANELS: { id: PanelId; label: string; title: string; hint: string; icon: typeof FolderOpen }[] = [
+  { id: "media", label: "Media", title: "Media", hint: "Your footage, music and pictures", icon: FolderOpen },
+  { id: "effects", label: "Effects", title: "Effects & transitions", hint: "Transitions, colour looks and video effects", icon: Sparkles },
+  { id: "text", label: "Text", title: "Text & titles", hint: "Titles, templates, animations and fonts", icon: Type },
+  { id: "stickers", label: "Stickers", title: "Stickers, shapes & emoji", hint: "Call-to-action stickers, shapes and emoji", icon: Smile },
+  { id: "captions", label: "Captions", title: "Captions", hint: "Subtitles for the whole video", icon: Subtitles },
+  { id: "ai", label: "AI edit", title: "AI editor", hint: "Auto edit, footage feedback and AI captions", icon: Wand2 },
+];

@@ -899,3 +899,36 @@ export function addOverlay(d: Doc, m: MediaLike, at: number, length = 3, scale =
     props: { ...defaultProps(), transform: { x: 0, y: 0, scale, rotation: 0, fit: "fit" }, label: (m.filename || "Sticker").replace(/\.png$/i, "") } };
   return mapTrack(doc, t.id, (x) => ({ ...x, clips: [...x.clips, clip] }));
 }
+
+// ---------------------------------------------------------------- multi-selection
+/** Every clip id in the selection plus their linked partners (picture + its own sound). */
+export function expandSelection(d: Doc, ids: string[]): string[] {
+  return [...new Set(ids.flatMap((id) => linkedIds(d, id)))].filter((id) => findClip(d, id));
+}
+
+/** Move several clips by the same amount of time, each staying on its own track. Refused (unchanged) if any would overlap or go before 0. */
+export function moveClips(d: Doc, ids: string[], delta: number): Doc {
+  const group = expandSelection(d, ids);
+  if (!group.length || Math.abs(delta) < 1e-9) return d;
+  const found = group.map((id) => findClip(d, id)!);
+  // clamp so the earliest clip stops at 0 instead of refusing the whole move
+  const minStart = Math.min(...found.map((f) => f.clip.start));
+  const dt = Math.max(delta, -minStart);
+  for (const f of found) {
+    if (f.track.locked) return d;
+    if (!fits(f.track, f.clip.start + dt, dur(f.clip), group)) return d;
+  }
+  return { ...d, tracks: d.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => (group.includes(c.id) ? { ...c, start: c.start + dt } : c)) })) };
+}
+
+/** Delete several clips (with their linked partners). Ripple closes each gap on its track. */
+export function deleteClips(d: Doc, ids: string[], ripple = false): Doc {
+  // delete from the latest clip backwards so ripple shifts don't disturb clips still to delete
+  const group = expandSelection(d, ids).map((id) => findClip(d, id)!).sort((a, b) => b.clip.start - a.clip.start);
+  let out = d;
+  for (const f of group) if (findClip(out, f.clip.id)) out = deleteClip(out, f.clip.id, ripple, false);
+  return out;
+}
+
+/** Ids of every clip on unlocked tracks (⌘A). */
+export const allClipIds = (d: Doc) => d.tracks.filter((t) => !t.locked).flatMap((t) => t.clips.map((c) => c.id));
