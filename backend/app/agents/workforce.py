@@ -212,14 +212,87 @@ def content_calendar(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     return {"content_item_ids": [item.id], "summary_for_next": {"calendar_entries": n}}
 
 
+def _frame_candidates(ctx: Ctx, p: Dict[str, Any], limit: int = 8) -> List[bytes]:
+    """Stills from the owner's own footage (this project's videos, else their latest ones) to use as thumbnail
+    backgrounds when there's no image generator. JPEGs, 1280 px wide."""
+    pid = p.get("project_id") or ctx.project_id
+    q = ctx.db.query(MediaFile).filter(MediaFile.owner_id == ctx.owner_id, MediaFile.kind == "video",
+                                       MediaFile.status == "ready")
+    if pid:
+        q = q.filter(in_project(pid))
+    videos = q.order_by(MediaFile.created_at.desc()).limit(4).all()
+    if not videos:
+        return []
+    per = max(2, limit // len(videos))
+    out: List[bytes] = []
+    with tempfile.TemporaryDirectory() as td:
+        for m in videos:
+            try:
+                src = ensure_local(m.storage_key, f"src/{m.id}")
+            except Exception:
+                continue
+            dur = float(m.duration_s or 0) or 10.0
+            for k in range(per):
+                t = dur * (0.12 + 0.76 * k / max(1, per - 1))
+                path = str(Path(td) / f"f{len(out)}.jpg")
+                try:
+                    subprocess.run([get_settings().ffmpeg_path, "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}",
+                                    "-i", src, "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "3", "-y", path],
+                                   check=True, timeout=60)
+                    data = Path(path).read_bytes()
+                except Exception:
+                    continue
+                if len(data) > 8000:  # skip black/blank frames (they compress to almost nothing)
+                    out.append(data)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def _brand_background(fmt: str, brand: Dict[str, Any], seed: int) -> bytes:
+    """A clean abstract background in the brand colour, for when there's no footage and no image generator."""
+    import io
+    import random
+
+    from PIL import Image, ImageDraw, ImageFilter
+    W, H = design.FORMATS.get(fmt, design.FORMATS["youtube_thumbnail"])
+    rng = random.Random(seed)
+    hexc = (brand.get("primary") or "#1688FF").lstrip("#")[:6]
+    pr = tuple(int(hexc[i:i + 2], 16) for i in (0, 2, 4))
+    img = Image.new("RGB", (W, H), (11, 15, 23))
+    grad = Image.linear_gradient("L").rotate(rng.choice((0, 45, 90, 135)), expand=True).resize((W, H))
+    img = Image.composite(Image.new("RGB", (W, H), tuple(int(c * 0.45) for c in pr)), img, grad)
+    glow = Image.new("RGB", (W, H), (0, 0, 0))
+    d = ImageDraw.Draw(glow)
+    for _ in range(3):
+        r = rng.randint(min(W, H) // 4, min(W, H) // 2)
+        x, y = rng.randint(W // 3, W), rng.randint(0, H)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=pr)
+    img = Image.blend(img, glow.filter(ImageFilter.GaussianBlur(min(W, H) // 6)), 0.55)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
 def design_thumbnails(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     fmt = p.get("format", "youtube_thumbnail")
     titles = p.get("titles") or [i.get("title") for d in ctx.deps.values() for i in (d.get("summary_for_next", {}).get("ideas") or [])]
     titles = [t for t in titles if t][: int(p.get("count", 3))] or ["New video"]
-    schema = S({"designs": {"type": "array", "items": S({"title": STR, "headline": STR, "subline": STR, "image_prompt": STR})}})
-    r = ctx.ask("Graphic Designer", "For each video title write a 2–5 word thumbnail headline, a short subline, and a "
-                "photographic background image prompt (no text in the image, high contrast, room on the left for text). "
-                f"Titles: {json.dumps(titles)}", schema)
+    # backgrounds: OpenAI image generation when its key is saved, else the best still from the owner's own footage
+    # (chosen by the AI looking at the frames), else an abstract background in the brand colour
+    generate = bool(get_settings().openai_api_key)
+    frames = [] if generate else _frame_candidates(ctx, p)
+    item = {"title": STR, "headline": STR, "subline": STR, "image_prompt": STR}
+    ask = ("For each video title write a 2–5 word thumbnail headline, a short subline, and a "
+           "photographic background image prompt (no text in the image, high contrast, room on the left for text). ")
+    if frames:
+        item["frame"] = {"type": "integer"}
+        ask += (f"The {len(frames)} attached images are stills from the owner's own videos, numbered 0 to {len(frames) - 1} "
+                "in order. For each design set frame to the number of the still that makes the best background: sharp, "
+                "well lit, a face or clear subject, matching the title. Use different stills for different designs when "
+                "they fit. ")
+    schema = S({"designs": {"type": "array", "items": S(item)}})
+    r = ctx.ask("Graphic Designer", ask + f"Titles: {json.dumps(titles)}", schema, images=frames or None)
     brand = ctx.brand()
     logo = ctx.db.query(BrandAsset).filter(BrandAsset.owner_id == ctx.owner_id, BrandAsset.kind == "logo",
                                            BrandAsset.media_file_id.isnot(None)).first()
@@ -230,9 +303,18 @@ def design_thumbnails(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
             logo_bytes = Path(ensure_local(lm.storage_key, f"brand/{lm.id}")).read_bytes()
     ids = []
     size = "1536x1024" if design.FORMATS[fmt][0] >= design.FORMATS[fmt][1] else "1024x1536"
-    for d in r["data"].get("designs", []):
-        bg = llm.generate_image(d["image_prompt"] + ". Photographic, no text, no logos.", size=size)
-        bg_media = _store_bytes(ctx, bg, f"thumb-bg-{d['headline'][:20]}.png")
+    for n, d in enumerate(r["data"].get("designs", [])):
+        if generate:
+            bg = llm.generate_image(d["image_prompt"] + ". Photographic, no text, no logos.", size=size)
+        elif frames:
+            try:
+                i = int(d.get("frame", n))
+            except (TypeError, ValueError):
+                i = n
+            bg = frames[i if 0 <= i < len(frames) else n % len(frames)]
+        else:
+            bg = _brand_background(fmt, brand, n)
+        bg_media = _store_bytes(ctx, bg, f"thumb-bg-{d['headline'][:20]}.{'png' if generate or not frames else 'jpg'}")
         spec = design.thumbnail_template(fmt, d["headline"], d.get("subline", ""), brand, True, bool(logo_bytes))
         spec["refs"] = {"background": bg_media.id, **({"logo": logo.media_file_id} if logo_bytes else {})}
         png = design.render(spec, {"background": bg, **({"logo": logo_bytes} if logo_bytes else {})})

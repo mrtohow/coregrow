@@ -43,7 +43,7 @@ function Command() {
     <>
       <PageHeader title="AI Command Centre" subtitle="Tell your workforce what you need. It plans the work, picks the right agents, runs them in order and brings results back for your approval." />
       {agents.data && !agents.data.configured && (
-        <div className="mb-4"><ErrorBox error="AI agents need your OpenAI API key. Add it in Settings → AI & connections. Video analysis, editing and rendering work without it." /><a href="/settings#ai" className="mt-2 inline-block text-sm text-brand-400 underline">Add OpenAI key →</a></div>
+        <div className="mb-4"><ErrorBox error="AI agents need an AI key: add your Claude API key in Settings → AI & connections. Video analysis, editing, captions and rendering work without it." /><a href="/settings#ai" className="mt-2 inline-block text-sm text-brand-400 underline">Add Claude key →</a></div>
       )}
       <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
         <div className="space-y-6">

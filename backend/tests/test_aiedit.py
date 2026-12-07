@@ -64,9 +64,8 @@ def test_pauses_transcripts_beats_tracking_and_highlights(auth, tmp_path, monkey
     sil = r.json()["silences"]
     assert len(sil) == 1 and abs(sil[0][0] - 1.0) < 0.15 and abs(sil[0][1] - 2.5) < 0.15
 
-    # transcript needs a key; with whisper stubbed it is made and cached
+    # transcript (whisper stubbed; with no OpenAI key it runs on this computer): made once, then cached
     assert auth.get(f"{API}/media/{mid}/transcript").status_code == 404
-    assert auth.post(f"{API}/media/{mid}/transcript", json={}).status_code == 400  # no OpenAI key in tests
     calls = []
     monkeypatch.setattr(llm, "transcribe_words", lambda path, language=None: calls.append(path) or fake_transcribe(path))
     r = auth.post(f"{API}/media/{mid}/transcript", json={})

@@ -1,7 +1,7 @@
 """AI editor: transcripts (word timings), pauses, beats, subject tracking for reframing, best-moment highlights.
 
 Results are cached on the media file (analysis JSON), so each file is analysed once.
-Transcription and subject tracking need an OpenAI key; pauses and beats run locally with FFmpeg.
+Transcripts run on this computer (or OpenAI when its key is saved); subject tracking uses the AI provider; pauses and beats run locally with FFmpeg.
 """
 import subprocess
 from typing import Any, Dict, List, Optional

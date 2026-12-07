@@ -79,7 +79,7 @@ export default function DesignStudio() {
                 key: "d", agent: "designer", action: "thumbnails", params: { titles: titles.split("\n").map((t) => t.trim()).filter(Boolean), format: fmt } }])}>
                 <Wand2 className="h-4 w-4" /> Generate thumbnails
               </Button>
-              <p className="text-[11px] text-ink-400">Generates a photographic background with OpenAI image generation, then composes headline, brand colour and logo as editable layers.</p>
+              <p className="text-[11px] text-ink-400">Picks the best still from your own videos as the background (or a brand-colour background if you have no footage yet), then composes headline, brand colour and logo as editable layers.</p>
             </div>
           </Card>
           <ErrorBox error={agent.error} />

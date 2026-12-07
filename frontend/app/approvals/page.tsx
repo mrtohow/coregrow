@@ -40,7 +40,7 @@ function ApprovalCard({ a, onDone, canDecide }: { a: any; onDone: () => void; ca
           <div className="rounded-lg border border-ink-700 p-3">
             <div className="mb-2 flex items-center gap-2 font-medium"><ShieldCheck className="h-4 w-4 text-brand-400" /> AI review {r.score !== undefined && <Badge tone={r.score >= 7 ? "green" : "amber"}>{r.score}/10</Badge>}</div>
             {r.error && <p className="text-amber-300">{r.error}</p>}
-            {!r.score && !r.error && <p className="text-ink-400">No AI review (OpenAI not configured).</p>}
+            {!r.score && !r.error && <p className="text-ink-400">No AI review (no AI key saved in Settings).</p>}
             {r.strengths?.length > 0 && <><p className="mt-1 text-ink-400">Strengths</p><ul className="list-disc pl-4">{r.strengths.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul></>}
             {r.risks?.length > 0 && <><p className="mt-2 text-ink-400">Risks</p><ul className="list-disc pl-4 text-amber-200">{r.risks.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul></>}
             {r.fact_check_needed?.length > 0 && <><p className="mt-2 text-ink-400">Check before publishing</p><ul className="list-disc pl-4 text-amber-200">{r.fact_check_needed.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul></>}

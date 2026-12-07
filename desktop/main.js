@@ -177,10 +177,11 @@ async function boot() {
   });
   app.on("browser-window-created", (_e, w) => {
     if (w === win || w === splash) return;
-    w.webContents.on("will-navigate", (ev, url) => { ev.preventDefault(); if (isApi(url)) win.webContents.downloadURL(url); w.close(); });
-    w.webContents.on("did-start-navigation", (_ev, url) => { if (isApi(url)) { win.webContents.downloadURL(url); setTimeout(() => !w.isDestroyed() && w.close(), 50); } });
+    w.webContents.on("will-navigate", (ev, legacyUrl) => { const url = ev.url || legacyUrl; ev.preventDefault(); if (isApi(url)) win.webContents.downloadURL(url); w.close(); });
+    w.webContents.on("did-start-navigation", (ev, legacyUrl) => { const url = ev.url || legacyUrl; if (isApi(url)) { win.webContents.downloadURL(url); setTimeout(() => !w.isDestroyed() && w.close(), 50); } });
   });
-  win.webContents.on("will-navigate", (ev, url) => {
+  win.webContents.on("will-navigate", (ev, legacyUrl) => {
+    const url = ev.url || legacyUrl; // Electron 25+: details on the event; the url argument is deprecated
     if (url.startsWith(WEB)) return;
     ev.preventDefault();
     if (isApi(url)) win.webContents.downloadURL(url); else if (/^https?:/.test(url)) shell.openExternal(url);

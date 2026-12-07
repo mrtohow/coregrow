@@ -1,7 +1,8 @@
 """Thin, honest wrapper around the AI providers.
 
-Text AI (complete_json) runs on Claude or OpenAI, whichever the owner picked in Settings (see `provider()`);
-images and speech-to-text always use OpenAI. If the chosen provider has no key every call raises
+Text AI (complete_json) runs on Claude or OpenAI, whichever the owner picked in Settings (see `provider()`).
+Speech-to-text uses OpenAI when its key is saved, otherwise Whisper on this computer (stt_local); image
+generation needs OpenAI (thumbnails fall back to video frames). If the chosen provider has no key every call raises
 `AINotConfigured`; nothing is ever faked. Callers surface that error on the task so the owner knows what to set up.
 """
 import base64
@@ -138,7 +139,10 @@ def generate_image(prompt: str, size: str = "1536x1024") -> bytes:
 
 
 def transcribe(audio_path: str, language: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Speech-to-text with segment timestamps (used for captions/subtitles)."""
+    """Speech-to-text with segment timestamps (used for captions/subtitles). On this computer when there's no OpenAI key."""
+    if not get_settings().openai_api_key:
+        from app.agents import stt_local
+        return stt_local.transcribe(audio_path, language)
     try:
         with open(audio_path, "rb") as fh:
             r = client().audio.transcriptions.create(model="whisper-1", file=fh, response_format="verbose_json",
@@ -160,6 +164,9 @@ _FILLER_PROMPT = "Umm, let me think like, hmm... Okay, uh, here's what I'm, like
 
 def transcribe_words(audio_path: str, language: Optional[str] = None) -> Dict[str, Any]:
     """Speech-to-text with word and segment timings (for edit-by-text, filler removal and word captions)."""
+    if not get_settings().openai_api_key:
+        from app.agents import stt_local
+        return stt_local.transcribe_words(audio_path, language, prompt=_FILLER_PROMPT)
     try:
         with open(audio_path, "rb") as fh:
             r = client().audio.transcriptions.create(model="whisper-1", file=fh, response_format="verbose_json",

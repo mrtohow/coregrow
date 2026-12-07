@@ -146,3 +146,38 @@ def test_test_button_checks_the_chosen_provider(env, monkeypatch):
     assert appkeys.test_saved() is None and seen == [("claude", FAKE_KEY)]
     env(AI_PROVIDER="openai", OPENAI_API_KEY="sk-" + "b" * 30)
     assert appkeys.test_saved() == "no credit" and seen[-1][0] == "openai"
+
+
+def test_speech_to_text_runs_locally_without_an_openai_key(env, monkeypatch):
+    from app.agents import llm, stt_local
+    calls = []
+    monkeypatch.setattr(stt_local, "transcribe_words", lambda p, lang=None, prompt=None: calls.append((p, prompt)) or
+                        {"language": "en", "words": [{"w": "Um,", "s": 0.0, "e": 0.2}], "segments": []})
+    monkeypatch.setattr(stt_local, "transcribe", lambda p, lang=None: calls.append((p, None)) or [])
+    env(ANTHROPIC_API_KEY=FAKE_KEY)  # Claude only: no OpenAI key at all
+    assert llm.transcribe_words("a.mp3")["words"][0]["w"] == "Um,"
+    assert calls[0][0] == "a.mp3" and "Umm" in calls[0][1]  # the filler-word prompt is kept
+    assert llm.transcribe("b.mp3") == [] and calls[1][0] == "b.mp3"
+
+
+def test_local_model_size(env, monkeypatch):
+    from app.agents import stt_local
+    env()
+    monkeypatch.setattr(stt_local.platform, "machine", lambda: "arm64")
+    assert stt_local.model_size() == "small"
+    monkeypatch.setattr(stt_local.platform, "machine", lambda: "x86_64")
+    assert stt_local.model_size() == "base" and stt_local._threads() >= 1
+    env(LOCAL_STT_MODEL="medium")
+    assert stt_local.model_size() == "medium"
+
+
+def test_brand_background_needs_no_image_generator():
+    import io
+
+    from PIL import Image
+
+    from app.agents.workforce import _brand_background
+    from app.services import design
+    png = _brand_background("youtube_thumbnail", {"primary": "#FF5500"}, 1)
+    img = Image.open(io.BytesIO(png))
+    assert img.size == design.FORMATS["youtube_thumbnail"] and len(img.resize((8, 8)).getcolors(64) or []) > 4

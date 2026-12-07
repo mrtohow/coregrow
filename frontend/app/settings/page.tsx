@@ -147,11 +147,11 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
           })}
         </div>
         {(d.openai.set || d.claude.set) && <Button variant="secondary" loading={busy === "test"} onClick={testAI}>Test AI now</Button>}
-        <span className="basis-full text-[11px] text-ink-400">AI Command, Research, Content Studio and AI edit plans use this. Image generation and captions (speech-to-text) always need an OpenAI key.</span>
+        <span className="basis-full text-[11px] text-ink-400">AI Command, Research, Content Studio, thumbnails and AI edit plans use this. Captions and transcripts run on this computer, no key needed. An OpenAI key is optional: with it, thumbnails get AI-generated photos and captions use OpenAI's speech-to-text.</span>
       </div>
       <div id="ai" className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-3">
-          <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.openai.set} /> OpenAI {d.openai.set ? <span className="text-xs font-normal text-ink-400">key {d.openai.hint} · {d.openai.model}</span> : <span className="text-xs font-normal text-ink-400">not set</span>}</div>
+          <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.openai.set} /> OpenAI <span className="text-xs font-normal text-ink-400">(optional)</span> {d.openai.set ? <span className="text-xs font-normal text-ink-400">key {d.openai.hint} · {d.openai.model}</span> : <span className="text-xs font-normal text-ink-400">not set</span>}</div>
           <ol className="list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
             <li>Open <a className="text-brand-400 underline" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">platform.openai.com/api-keys</a> → <b>Create new secret key</b> → <b>Copy</b>.</li>
             <li>Add credit under <a className="text-brand-400 underline" href="https://platform.openai.com/settings/organization/billing" target="_blank" rel="noreferrer">Billing</a> (separate from ChatGPT Plus).</li>

@@ -76,6 +76,8 @@ run(python(), ["-m", "PyInstaller", "--noconfirm", "--clean", "--log-level", "WA
   "--collect-submodules", "app", "--collect-submodules", "uvicorn",
   "--collect-all", "celery", "--collect-all", "kombu", "--collect-all", "structlog",
   "--hidden-import", "email_validator",
+  // on-device speech-to-text: native CTranslate2 libraries + Whisper assets; the VAD filter (onnxruntime) is unused
+  "--collect-all", "faster_whisper", "--collect-all", "ctranslate2", "--exclude-module", "onnxruntime",
   ...(ARCH !== process.arch && !IS_WIN ? ["--target-arch", ARCH] : []),
   path.join(DESK, "scripts", "server_entry.py")], { cwd: BE });
 

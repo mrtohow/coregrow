@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     anthropic_api_key: Optional[str] = None
     claude_model: str = "claude-opus-5-5"
     ai_provider: str = ""
+    # speech-to-text on this computer when there is no OpenAI key: auto | tiny | base | small | medium
+    # (bigger = more accurate, slower; auto = small on Apple Silicon / ARM, base on Intel and AMD)
+    local_stt_model: str = "auto"
 
     # Social publishing (OAuth apps you register with each platform)
     public_api_url: str = "http://localhost:8000"
