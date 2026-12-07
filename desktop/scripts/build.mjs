@@ -107,6 +107,15 @@ if (has("package")) {
   const env = { ...process.env };
   if (!macCert && !winCert) env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
   run(npx, ["electron-builder", ...target, ...cfg, "--publish", "never"], { cwd: DESK, env });
+  // electron-builder silently drops a copied folder's top-level node_modules: make sure the installer has everything
+  const unpacked = fs.readdirSync(path.join(DESK, "dist")).map((d) => path.join(DESK, "dist", d))
+    .map((d) => IS_WIN ? path.join(d, "resources") : path.join(d, "CoreGrow.app", "Contents", "Resources"))
+    .find((r) => fs.existsSync(r));
+  for (const need of ["web/server.js", "web/node_modules/next/package.json", "web/.next-desktop/BUILD_ID",
+                      `backend/coregrow-server/coregrow-server${IS_WIN ? ".exe" : ""}`]) {
+    if (!unpacked || !fs.existsSync(path.join(unpacked, need))) throw new Error(`installer is missing ${need}`);
+  }
+  console.log("   installer contents checked");
   // a checksum next to every installer: the in-app updater refuses a download that doesn't match
   for (const f of fs.readdirSync(path.join(DESK, "dist"))) {
     if (!/\.(dmg|exe)$/.test(f)) continue;

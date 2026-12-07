@@ -39,8 +39,11 @@
         "to": "backend"
       },
       {
-        "from": "build/web",
-        "to": "web"
+        "from": "build",
+        "to": ".",
+        "filter": [
+          "web/**/*"
+        ]
       },
       {
         "from": "build/ffmpeg",
