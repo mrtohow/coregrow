@@ -362,9 +362,11 @@ def _project_id(ctx: Ctx, p: Dict[str, Any]) -> Optional[str]:
     named = [pr for pr in candidates if pr.name and pr.name.lower() in text]
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
-    def recent(pr):
-        ts = [t for t in (pr.last_opened_at, pr.updated_at, pr.created_at) if t]
-        return max((t if t.tzinfo else t.replace(tzinfo=timezone.utc)) for t in ts) if ts else epoch
+    def utc(t):
+        return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)) if t else epoch
+
+    def recent(pr):  # last opened first; projects never opened fall back to when they last changed
+        return (utc(pr.last_opened_at), utc(pr.updated_at or pr.created_at))
     pick = max(named or candidates, key=recent)
     ctx.project_id = pick.id  # later steps (edit, captions) use the same project
     return pick.id
