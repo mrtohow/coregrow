@@ -15,6 +15,9 @@ FIELDS = {  # API field -> .env variable, accepted format
     "google_client_id": ("GOOGLE_CLIENT_ID", re.compile(r"^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$")),
     "google_client_secret": ("GOOGLE_CLIENT_SECRET", re.compile(r"^[A-Za-z0-9_\-]{10,200}$")),
     "openai_model": ("OPENAI_MODEL", re.compile(r"^(gpt-5|gpt-5-mini|gpt-5-nano)$")),
+    "anthropic_api_key": ("ANTHROPIC_API_KEY", re.compile(r"^sk-ant-[A-Za-z0-9_\-]{20,300}$")),
+    "claude_model": ("CLAUDE_MODEL", re.compile(r"^(claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5)$")),
+    "ai_provider": ("AI_PROVIDER", re.compile(r"^(openai|claude)$")),
 }
 
 # What the owner can pick in Settings: cost is relative to the main model (OpenAI's prices change; see their pricing page)
@@ -42,9 +45,13 @@ def _hint(v: Optional[str]) -> Optional[str]:
 
 
 def status() -> Dict:
+    from app.agents import llm, llm_claude
     s = get_settings()
     return {"editable": editable(),
+            "provider": llm.provider(),
             "openai": {"set": bool(s.openai_api_key), "hint": _hint(s.openai_api_key), "model": s.openai_model, "models": MODELS},
+            "claude": {"set": bool(s.anthropic_api_key), "hint": _hint(s.anthropic_api_key), "model": s.claude_model,
+                       "models": llm_claude.MODELS},
             "google": {"client_id_set": bool(s.google_client_id), "client_secret_set": bool(s.google_client_secret),
                        "client_id_hint": _hint(s.google_client_id),
                        "redirect_uri": f"{s.public_api_url}{s.api_prefix}/social/youtube/callback"}}
@@ -56,7 +63,10 @@ def validate(field: str, value: str) -> str:
         raise ValueError({"openai_api_key": "That doesn't look like an OpenAI key (it starts with sk-).",
                           "google_client_id": "That doesn't look like a Google OAuth client ID (…apps.googleusercontent.com).",
                           "google_client_secret": "That doesn't look like a Google client secret.",
-                          "openai_model": "Choose GPT-5, GPT-5 mini or GPT-5 nano."}[field])
+                          "openai_model": "Choose GPT-5, GPT-5 mini or GPT-5 nano.",
+                          "anthropic_api_key": "That doesn't look like a Claude API key (it starts with sk-ant-).",
+                          "claude_model": "Choose Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5.",
+                          "ai_provider": "Choose OpenAI or Claude."}[field])
     return value
 
 
@@ -127,10 +137,21 @@ def _test_generate(key: str) -> Optional[str]:
     return explain(RuntimeError(f"Error code: {r.status_code} - {code} {msg}"))
 
 
+def test_claude(key: str, model: Optional[str] = None) -> Optional[str]:
+    """None when Claude answers a tiny request with this key, otherwise a short reason."""
+    from app.agents import llm_claude
+    return llm_claude.test_key(key, model or get_settings().claude_model)
+
+
 def test_saved() -> Optional[str]:
-    """Check the key already saved in Settings (after adding credit, for example)."""
-    from app.config import get_settings
-    key = get_settings().openai_api_key
+    """Check the key of the provider text AI uses now (after adding credit, for example)."""
+    from app.agents import llm
+    s = get_settings()
+    if llm.provider() == "claude":
+        if not s.anthropic_api_key:
+            return "No Claude key is saved yet."
+        return test_claude(s.anthropic_api_key)
+    key = s.openai_api_key
     if not key:
         return "No OpenAI key is saved yet."
     return test_openai(key)

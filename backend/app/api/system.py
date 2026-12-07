@@ -108,6 +108,9 @@ class AppKeysIn(_BM):
     google_client_id: _Opt[str] = None
     google_client_secret: _Opt[str] = None
     openai_model: _Opt[str] = None          # gpt-5 | gpt-5-mini | gpt-5-nano
+    anthropic_api_key: _Opt[str] = None     # Claude
+    claude_model: _Opt[str] = None          # claude-opus-5-5 | claude-sonnet-5-5 | claude-haiku-5-5
+    ai_provider: _Opt[str] = None           # openai | claude (which one runs text AI)
 
 
 @router.get("/system/app-keys")
@@ -127,7 +130,7 @@ def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_d
         raise HTTPException(403, "Keys can only be changed on this computer.")
     values = {}
     try:
-        for field in ("openai_api_key", "google_client_id", "google_client_secret", "openai_model"):
+        for field in appkeys.FIELDS:
             v = getattr(body, field)
             if v is not None:
                 values[field] = appkeys.validate(field, v)
@@ -139,6 +142,14 @@ def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_d
         problem = appkeys.test_openai(values["openai_api_key"])
         if problem:
             raise HTTPException(400, problem)
+    if values.get("anthropic_api_key"):
+        problem = appkeys.test_claude(values["anthropic_api_key"], values.get("claude_model"))
+        if problem:
+            raise HTTPException(400, problem)
+    if values.get("ai_provider") == "claude" and not (values.get("anthropic_api_key") or get_settings().anthropic_api_key):
+        raise HTTPException(400, "Save a Claude API key first, then choose Claude.")
+    if values.get("ai_provider") == "openai" and not (values.get("openai_api_key") or get_settings().openai_api_key):
+        raise HTTPException(400, "Save an OpenAI API key first, then choose OpenAI.")
     appkeys.save(values)
     audit(db, request, user.id, "settings.keys_changed", "settings", None,
           changed=sorted(k for k in values), removed=sorted(k for k, v in values.items() if not v))
@@ -149,6 +160,8 @@ def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_d
 @router.post("/system/app-keys/test")
 def test_app_keys(request: Request, user: User = Depends(require_role("owner"))):
     """Run a tiny real AI request with the saved key and say plainly whether AI works."""
+    from app.agents import llm
     from app.services import appkeys
     problem = appkeys.test_saved()
-    return {"ok": problem is None, "message": problem or "AI is working: OpenAI answered a test request."}
+    who = "Claude" if llm.provider() == "claude" else "OpenAI"
+    return {"ok": problem is None, "message": problem or f"AI is working: {who} answered a test request."}

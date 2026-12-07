@@ -1,0 +1,148 @@
+"""Claude as the text-AI provider. The Anthropic client is faked: these tests never call the real API."""
+from types import SimpleNamespace as NS
+
+import pytest
+
+from app.config import get_settings
+
+FAKE_KEY = "sk-ant-test-" + "x" * 30
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """Set AI env vars for one test; settings and cached clients are reset before and after."""
+    from app.agents import llm
+
+    def set_(**kv):
+        for k, v in kv.items():
+            if v is None:
+                monkeypatch.delenv(k, raising=False)
+            else:
+                monkeypatch.setenv(k, v)
+        get_settings.cache_clear()
+        llm.reset_client()
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AI_PROVIDER", "CLAUDE_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    get_settings.cache_clear()
+    yield set_
+    monkeypatch.undo()
+    get_settings.cache_clear()
+    llm.reset_client()
+
+
+class FakeMessages:
+    def __init__(self, replies):
+        self.replies, self.calls = list(replies), []
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        return self.replies.pop(0)
+
+
+def fake_client(monkeypatch, replies):
+    from app.agents import llm_claude
+    msgs = FakeMessages(replies)
+    monkeypatch.setattr(llm_claude, "client", lambda: NS(beta=NS(messages=msgs)))
+    return msgs
+
+
+def reply(content, stop="end_turn"):
+    return NS(content=content, stop_reason=stop, usage=NS(input_tokens=100, output_tokens=20))
+
+
+def text(t):
+    return NS(type="text", text=t)
+
+
+def test_claude_settings_are_validated():
+    from app.services import appkeys
+    assert appkeys.validate("anthropic_api_key", " " + FAKE_KEY + " ") == FAKE_KEY
+    assert appkeys.validate("claude_model", "claude-sonnet-5-5") == "claude-sonnet-5-5"
+    assert appkeys.validate("ai_provider", "claude") == "claude"
+    assert appkeys.validate("ai_provider", "") == ""  # "" = automatic
+    for field, bad in (("anthropic_api_key", "sk-proj-abcdefghijklmnopqrstuvwxyz"), ("claude_model", "claude-2; rm -rf /"),
+                       ("ai_provider", "gemini")):
+        with pytest.raises(ValueError):
+            appkeys.validate(field, bad)
+
+
+def test_provider_choice(env):
+    from app.agents import llm
+    env()
+    assert llm.provider() == "openai" and not llm.is_configured()
+    env(ANTHROPIC_API_KEY=FAKE_KEY)
+    assert llm.provider() == "claude" and llm.is_configured() and llm.model_name() == "claude-opus-5-5"
+    env(OPENAI_API_KEY="sk-" + "a" * 30, AI_PROVIDER="openai")
+    assert llm.provider() == "openai" and llm.model_name() == get_settings().openai_model
+    env(AI_PROVIDER="claude", ANTHROPIC_API_KEY=None)
+    assert llm.provider() == "claude" and not llm.is_configured()
+    with pytest.raises(llm.AINotConfigured, match="Claude"):
+        llm.complete_json("sys", "hi", {"type": "object", "properties": {}})
+
+
+def test_status_never_shows_the_claude_key(env):
+    from app.services import appkeys
+    env(ANTHROPIC_API_KEY=FAKE_KEY, CLAUDE_MODEL="claude-haiku-5-5")
+    st = appkeys.status()
+    assert st["provider"] == "claude" and st["claude"]["set"] and st["claude"]["model"] == "claude-haiku-5-5"
+    assert st["claude"]["hint"] == "…xxxx" and FAKE_KEY not in str(st)
+    assert [m["id"] for m in st["claude"]["models"]] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+
+
+def test_text_ai_runs_on_claude_with_structured_output_and_sources(env, monkeypatch):
+    from app.agents import llm
+    env(ANTHROPIC_API_KEY=FAKE_KEY)
+    search = NS(type="web_search_tool_result", content=[NS(url="https://a.example/x", title="A"),
+                                                        NS(url="https://a.example/x", title="A dup")])
+    msgs = fake_client(monkeypatch, [
+        reply([text("partial")], stop="pause_turn"),  # a long web search pauses the turn: it is continued
+        reply([search, text('{"ideas": ["one", "two"]}')]),
+    ])
+    schema = {"type": "object", "properties": {"ideas": {"type": "array", "items": {"type": "string"}}}, "required": ["ideas"]}
+    out = llm.complete_json("You plan videos.", "Give ideas", schema, web_search=True, images=[b"\xff\xd8jpeg"])
+    assert out["data"] == {"ideas": ["one", "two"]}
+    assert out["sources"] == [{"url": "https://a.example/x", "title": "A"}] and out["tokens"] == 120
+    first = msgs.calls[0]
+    assert first["model"] == "claude-opus-5-5" and first["system"] == "You plan videos."
+    assert first["output_config"]["format"]["schema"]["additionalProperties"] is False
+    assert first["tools"][0]["type"].startswith("web_search")
+    assert first["fallbacks"] == "default"
+    assert [b["type"] for b in first["messages"][0]["content"]] == ["image", "text"]
+    assert len(msgs.calls) == 2 and msgs.calls[1]["messages"][-1]["role"] == "assistant"
+
+
+def test_claude_refusal_and_cut_off_answers_are_errors(env, monkeypatch):
+    from app.agents import llm
+    env(ANTHROPIC_API_KEY=FAKE_KEY, CLAUDE_MODEL="claude-haiku-5-5")
+    msgs = fake_client(monkeypatch, [reply([], stop="refusal"), reply([text('{"a":')], stop="max_tokens")])
+    with pytest.raises(llm.AIError, match="declined"):
+        llm.complete_json("s", "u", {"type": "object"})
+    assert "fallbacks" not in msgs.calls[0]  # Haiku has no server-side fallback
+    with pytest.raises(llm.AIError, match="cut off"):
+        llm.complete_json("s", "u", {"type": "object"})
+
+
+def test_claude_errors_are_explained():
+    import anthropic
+    import httpx
+    from app.agents.llm_claude import explain
+
+    def err(cls, code, msg="x"):
+        return cls(msg, response=httpx.Response(code, request=httpx.Request("POST", "https://api.anthropic.com")), body=None)
+    assert "rejected the API key" in explain(err(anthropic.AuthenticationError, 401))
+    assert "rate limit" in explain(err(anthropic.RateLimitError, 429))
+    assert "no credit" in explain(err(anthropic.BadRequestError, 400, "Your credit balance is too low"))
+    assert "Couldn't reach Claude" in explain(anthropic.APIConnectionError(request=httpx.Request("POST", "https://x")))
+
+
+def test_test_button_checks_the_chosen_provider(env, monkeypatch):
+    from app.services import appkeys
+    seen = []
+    monkeypatch.setattr(appkeys, "test_claude", lambda k, m=None: seen.append(("claude", k)) or None)
+    monkeypatch.setattr(appkeys, "test_openai", lambda k: seen.append(("openai", k)) or "no credit")
+    env(AI_PROVIDER="claude")
+    assert appkeys.test_saved() == "No Claude key is saved yet."
+    env(ANTHROPIC_API_KEY=FAKE_KEY)
+    assert appkeys.test_saved() is None and seen == [("claude", FAKE_KEY)]
+    env(AI_PROVIDER="openai", OPENAI_API_KEY="sk-" + "b" * 30)
+    assert appkeys.test_saved() == "no credit" and seen[-1][0] == "openai"

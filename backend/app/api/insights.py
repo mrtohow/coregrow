@@ -235,7 +235,7 @@ def system_status(db: Session = Depends(get_db), user: User = Depends(current_us
         "encoders": {e: (e in encs) for e in ["libx264", "libx265", "prores_ks", "h264_nvenc", "hevc_nvenc",
                                                "h264_videotoolbox", "hevc_videotoolbox", "h264_qsv"]},
         "gpu_encoding_enabled": s.gpu_encoding,
-        "openai_configured": llm.is_configured(), "openai_model": s.openai_model,
+        "openai_configured": llm.is_configured(), "openai_model": llm.model_name(), "ai_provider": llm.provider(),
         "redis": redis_ok, "background_jobs": "inline (CELERY_EAGER)" if s.celery_eager else "celery",
         "storage": {"backend": s.storage_backend, "used_bytes": storage_used(db, user.id), "quota_bytes": quota_for(user)},
         "credentials_encryption": bool(s.credentials_encryption_key),

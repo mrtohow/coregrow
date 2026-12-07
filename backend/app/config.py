@@ -72,7 +72,11 @@ class Settings(BaseSettings):
     openai_api_key: Optional[str] = None
     openai_model: str = "gpt-5"
     openai_image_model: str = "gpt-image-1"
-    openai_web_search: bool = True
+    openai_web_search: bool = True  # also turns web search on for Claude
+    # Claude (Anthropic) for text AI. AI_PROVIDER: "claude" | "openai" | "" (= Claude when its key is set)
+    anthropic_api_key: Optional[str] = None
+    claude_model: str = "claude-opus-5-5"
+    ai_provider: str = ""
 
     # Social publishing (OAuth apps you register with each platform)
     public_api_url: str = "http://localhost:8000"

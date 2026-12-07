@@ -25,8 +25,8 @@ def _ai(fn, *a, **k):
     from app.agents import llm
     try:
         return fn(*a, **k)
-    except llm.AINotConfigured:
-        raise HTTPException(400, "Add your OpenAI API key in Settings → AI to use transcripts and AI tools.")
+    except llm.AINotConfigured as exc:  # names the missing key (OpenAI for transcripts, the chosen provider for text AI)
+        raise HTTPException(400, str(exc) or "Add your AI key in Settings → AI & connections.")
     except llm.AIError as exc:
         raise HTTPException(502, str(exc))
 

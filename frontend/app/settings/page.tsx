@@ -60,7 +60,7 @@ function SettingsInner() {
           {sys.data && (
             <ul className="space-y-2 text-xs">
               <li className="flex items-center gap-2"><Ok ok={sys.data.ffmpeg} /> FFmpeg: <span className="truncate text-ink-300">{sys.data.ffmpeg || "not found — video features unavailable"}</span></li>
-              <li className="flex items-center gap-2"><Ok ok={sys.data.openai_configured} /> OpenAI: {sys.data.openai_configured ? `configured (${sys.data.openai_model})` : "not configured — add your key under AI & connections"}</li>
+              <li className="flex items-center gap-2"><Ok ok={sys.data.openai_configured} /> AI ({sys.data.ai_provider === "claude" ? "Claude" : "OpenAI"}): {sys.data.openai_configured ? `configured (${sys.data.openai_model})` : "not configured — add your key under AI & connections"}</li>
               <li className="flex items-center gap-2"><Ok ok={sys.data.credentials_encryption} /> Credential encryption key {sys.data.credentials_encryption ? "set" : "missing — social accounts cannot be connected"}</li>
               <li className="flex items-center gap-2"><Ok ok={sys.data.redis !== false} /> Background jobs: {sys.data.background_jobs}{sys.data.redis === false && " (Redis unreachable)"}</li>
               <li className="flex items-center gap-2"><Ok ok /> Storage: {sys.data.storage.backend} · {bytes(sys.data.storage.used_bytes)} of {bytes(sys.data.storage.quota_bytes)}</li>
@@ -80,9 +80,37 @@ function SettingsInner() {
   );
 }
 
+type AIModel = { id: string; name: string; tag: string; cost: string; use: string };
+
+function ModelPicker({ label, models, current, busy, pick, note }:
+  { label: string; models: AIModel[]; current: string; busy: boolean; pick: (m: AIModel) => void; note: string }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="space-y-1.5 border-t border-ink-700 pt-3">
+      <div className="text-sm font-medium">{label}</div>
+      {models.map((m) => {
+        const on = current === m.id;
+        return (
+          <button key={m.id} role="radio" aria-checked={on} disabled={busy} onClick={() => !on && pick(m)}
+            className={`flex w-full items-start gap-3 rounded-lg border px-3 py-2 text-left transition ${on ? "border-brand-500 bg-brand-500/10" : "border-ink-700 hover:border-ink-500"}`}>
+            <span className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${on ? "border-brand-400 bg-brand-400" : "border-ink-500"}`} />
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2 text-sm font-medium">{m.name}
+                <span className={`rounded px-1.5 py-0.5 text-[10px] ${m.tag === "Recommended" ? "bg-emerald-500/15 text-emerald-300" : "bg-ink-700 text-ink-200"}`}>{m.tag}</span>
+                <span className="text-[11px] font-normal text-ink-400">cost: {m.cost}</span></span>
+              <span className="block text-[11px] text-ink-300">{m.use}</span>
+            </span>
+          </button>
+        );
+      })}
+      <p className="text-[10px] text-ink-400">{note}</p>
+    </div>
+  );
+}
+
 function AppKeysCard({ onChange }: { onChange: () => void }) {
   const st = useApi<any>("/system/app-keys");
   const [openai, setOpenai] = useState("");
+  const [claude, setClaude] = useState("");
   const [gid, setGid] = useState("");
   const [gsecret, setGsecret] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -90,7 +118,7 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const save = async (key: string, json: Record<string, string>, done: string) => {
     setBusy(key); setMsg(null); setErr(null);
-    try { await api("/system/app-keys", { method: "PUT", json }); setMsg(done); setOpenai(""); setGid(""); setGsecret(""); st.reload(); onChange(); }
+    try { await api("/system/app-keys", { method: "PUT", json }); setMsg(done); setOpenai(""); setClaude(""); setGid(""); setGsecret(""); st.reload(); onChange(); }
     catch (e: any) { setErr(e.message); } finally { setBusy(null); }
   };
   const d = st.data;
@@ -100,8 +128,27 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
       <p className="text-xs text-ink-300">On the online server, keys are set in <code>server.env</code> on the server (see deploy/hostinger/README.md), then <code>docker compose up -d</code>.</p>
     </Card>
   );
+  const testAI = async () => {
+    setBusy("test"); setMsg(null); setErr(null);
+    try { const r = await api<{ ok: boolean; message: string }>("/system/app-keys/test", { method: "POST" }); r.ok ? setMsg(r.message) : setErr(r.message); }
+    catch (e: any) { setErr(e.message); } finally { setBusy(null); }
+  };
   return (
     <Card title="AI & connections" className="lg:col-span-2">
+      <div className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-ink-700 px-3 py-2.5">
+        <span className="text-sm font-medium">Text AI uses</span>
+        <div role="radiogroup" aria-label="Text AI provider" className="flex gap-1">
+          {([["openai", "OpenAI", d.openai.set], ["claude", "Claude", d.claude.set]] as const).map(([id, name, set]) => {
+            const on = d.provider === id;
+            return <button key={id} role="radio" aria-checked={on} disabled={!set || busy === "provider"}
+              title={set ? undefined : `Save a ${name} key first`}
+              onClick={() => !on && save("provider", { ai_provider: id }, `Text AI now uses ${name}.`)}
+              className={`rounded-md border px-3 py-1 text-sm transition disabled:opacity-40 ${on ? "border-brand-500 bg-brand-500/15 text-ink-50" : "border-ink-700 hover:border-ink-500"}`}>{name}</button>;
+          })}
+        </div>
+        {(d.openai.set || d.claude.set) && <Button variant="secondary" loading={busy === "test"} onClick={testAI}>Test AI now</Button>}
+        <span className="basis-full text-[11px] text-ink-400">AI Command, Research, Content Studio and AI edit plans use this. Image generation and captions (speech-to-text) always need an OpenAI key.</span>
+      </div>
       <div id="ai" className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.openai.set} /> OpenAI {d.openai.set ? <span className="text-xs font-normal text-ink-400">key {d.openai.hint} · {d.openai.model}</span> : <span className="text-xs font-normal text-ink-400">not set</span>}</div>
@@ -114,35 +161,28 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
             <Input type="password" autoComplete="off" spellCheck={false} placeholder="sk-…" value={openai} onChange={(e) => setOpenai(e.target.value)} /></div>
           <div className="flex gap-2">
             <Button loading={busy === "openai"} disabled={!openai.trim()} onClick={() => save("openai", { openai_api_key: openai }, "OpenAI key saved and working. AI agents are ready.")}>Save and test</Button>
-            {d.openai.set && <Button variant="secondary" loading={busy === "openai-test"} onClick={async () => {
-              setBusy("openai-test"); setMsg(null); setErr(null);
-              try { const r = await api<{ ok: boolean; message: string }>("/system/app-keys/test", { method: "POST" }); r.ok ? setMsg(r.message) : setErr(r.message); }
-              catch (e: any) { setErr(e.message); } finally { setBusy(null); }
-            }}>Test AI now</Button>}
-            {d.openai.set && <Button variant="ghost" onClick={() => save("openai-rm", { openai_api_key: "" }, "OpenAI key removed.")}>Remove</Button>}
+            {d.openai.set && <Button variant="ghost" onClick={() => save("openai-rm", { openai_api_key: "", ...(d.provider === "openai" ? { ai_provider: "" } : {}) }, "OpenAI key removed.")}>Remove</Button>}
           </div>
-          {d.openai.models && (
-            <div role="radiogroup" aria-label="AI model" className="space-y-1.5 border-t border-ink-700 pt-3">
-              <div className="text-sm font-medium">AI model <span className="text-xs font-normal text-ink-400">— used by AI Command, Research, Content Studio</span></div>
-              {d.openai.models.map((m: any) => {
-                const on = d.openai.model === m.id;
-                return (
-                  <button key={m.id} role="radio" aria-checked={on} disabled={busy === "model"}
-                    onClick={() => !on && save("model", { openai_model: m.id }, `AI model set to ${m.name}. New tasks use it straight away.`)}
-                    className={`flex w-full items-start gap-3 rounded-lg border px-3 py-2 text-left transition ${on ? "border-brand-500 bg-brand-500/10" : "border-ink-700 hover:border-ink-500"}`}>
-                    <span className={`mt-1 h-3.5 w-3.5 shrink-0 rounded-full border-2 ${on ? "border-brand-400 bg-brand-400" : "border-ink-500"}`} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2 text-sm font-medium">{m.name}
-                        <span className={`rounded px-1.5 py-0.5 text-[10px] ${m.tag === "Recommended" ? "bg-emerald-500/15 text-emerald-300" : "bg-ink-700 text-ink-200"}`}>{m.tag}</span>
-                        <span className="text-[11px] font-normal text-ink-400">cost: {m.cost}</span></span>
-                      <span className="block text-[11px] text-ink-300">{m.use}</span>
-                    </span>
-                  </button>
-                );
-              })}
-              <p className="text-[10px] text-ink-400">Prices are set by OpenAI and change over time; check platform.openai.com/pricing. Set a monthly limit under Billing so you're never charged more than you choose.</p>
-            </div>
-          )}
+          {d.openai.models && <ModelPicker label="OpenAI model" models={d.openai.models} current={d.openai.model} busy={busy === "model"}
+            pick={(m) => save("model", { openai_model: m.id }, `OpenAI model set to ${m.name}.`)}
+            note="Prices are set by OpenAI and change over time; check platform.openai.com/pricing. Set a monthly limit under Billing so you're never charged more than you choose." />}
+        </div>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.claude.set} /> Claude {d.claude.set ? <span className="text-xs font-normal text-ink-400">key {d.claude.hint} · {d.claude.model}</span> : <span className="text-xs font-normal text-ink-400">not set</span>}</div>
+          <ol className="list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
+            <li>Open <a className="text-brand-400 underline" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">console.anthropic.com → API Keys</a> → <b>Create Key</b> → <b>Copy</b>.</li>
+            <li>Add credit under <a className="text-brand-400 underline" href="https://console.anthropic.com/settings/billing" target="_blank" rel="noreferrer">Billing</a> (separate from a Claude Pro or Max plan).</li>
+            <li>Paste it below and click Save. It is checked with Claude and stored only on this computer.</li>
+          </ol>
+          <div><Label>{d.claude.set ? "Replace Claude API key" : "Claude API key"}</Label>
+            <Input type="password" autoComplete="off" spellCheck={false} placeholder="sk-ant-…" value={claude} onChange={(e) => setClaude(e.target.value)} /></div>
+          <div className="flex gap-2">
+            <Button loading={busy === "claude"} disabled={!claude.trim()} onClick={() => save("claude", { anthropic_api_key: claude, ai_provider: "claude" }, "Claude key saved and working. Text AI now uses Claude.")}>Save and test</Button>
+            {d.claude.set && <Button variant="ghost" onClick={() => save("claude-rm", { anthropic_api_key: "", ...(d.provider === "claude" ? { ai_provider: "" } : {}) }, "Claude key removed.")}>Remove</Button>}
+          </div>
+          {d.claude.models && <ModelPicker label="Claude model" models={d.claude.models} current={d.claude.model} busy={busy === "cmodel"}
+            pick={(m) => save("cmodel", { claude_model: m.id }, `Claude model set to ${m.name}.`)}
+            note="List prices per million tokens (input / output) from Anthropic; check claude.com/pricing for changes. Set a spend limit under Billing so you're never charged more than you choose." />}
         </div>
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.google.client_id_set && d.google.client_secret_set} /> YouTube (Google OAuth client)</div>

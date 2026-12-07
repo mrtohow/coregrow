@@ -1,7 +1,8 @@
-"""Thin, honest wrapper around the OpenAI API.
+"""Thin, honest wrapper around the AI providers.
 
-If OPENAI_API_KEY is not configured every call raises `AINotConfigured`; nothing is ever
-faked. Callers surface that error on the task so the owner knows exactly what to set up.
+Text AI (complete_json) runs on Claude or OpenAI, whichever the owner picked in Settings (see `provider()`);
+images and speech-to-text always use OpenAI. If the chosen provider has no key every call raises
+`AINotConfigured`; nothing is ever faked. Callers surface that error on the task so the owner knows what to set up.
 """
 import base64
 import json
@@ -34,9 +35,25 @@ def client():
 
 
 def reset_client() -> None:
-    """Called when the owner changes the key in Settings."""
+    """Called when the owner changes a key in Settings."""
     global _client
     _client = None
+    from app.agents import llm_claude
+    llm_claude.reset_client()
+
+
+def provider() -> str:
+    """Which service runs text AI: the owner's choice, else Claude when its key is set, else OpenAI."""
+    s = get_settings()
+    p = (s.ai_provider or "").strip().lower()
+    if p in ("claude", "openai"):
+        return p
+    return "claude" if s.anthropic_api_key else "openai"
+
+
+def model_name() -> str:
+    s = get_settings()
+    return s.claude_model if provider() == "claude" else s.openai_model
 
 
 def explain(exc: Exception) -> str:
@@ -59,7 +76,8 @@ def explain(exc: Exception) -> str:
 
 
 def is_configured() -> bool:
-    return bool(get_settings().openai_api_key)
+    s = get_settings()
+    return bool(s.anthropic_api_key if provider() == "claude" else s.openai_api_key)
 
 
 def _sources(resp) -> List[Dict[str, str]]:
@@ -76,7 +94,10 @@ def _sources(resp) -> List[Dict[str, str]]:
 
 def complete_json(system: str, user: str, schema: Dict[str, Any], name: str = "result",
                   web_search: bool = False, images: Optional[List[bytes]] = None) -> Dict[str, Any]:
-    """Structured output via the Responses API. Returns {'data', 'sources', 'tokens'}."""
+    """Structured output (JSON matching `schema`). Returns {'data', 'sources', 'tokens'}."""
+    if provider() == "claude":
+        from app.agents import llm_claude
+        return llm_claude.complete_json(system, user, schema, name=name, web_search=web_search, images=images)
     s = get_settings()
     content: List[Dict[str, Any]] = [{"type": "input_text", "text": user}]
     for img in images or []:
