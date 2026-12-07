@@ -1,7 +1,7 @@
 {
   "name": "coregrow-ai-desktop",
   "productName": "CoreGrow",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "CoreGrow — private AI digital workforce, running on your own computer.",
   "author": "CoreGrow",
   "private": true,
