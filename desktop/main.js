@@ -145,7 +145,7 @@ async function boot() {
   const exe = (n) => path.join(ffDir, IS_WIN ? `${n}.exe` : n);
   const serverBin = path.join(RES, "backend", "coregrow-server", IS_WIN ? "coregrow-server.exe" : "coregrow-server");
   const api = start("server", serverBin, [], {
-    COREGROW_DATA_DIR: dataDir, COREGROW_API_PORT: String(API_PORT), COREGROW_WEB_ORIGIN: WEB,
+    COREGROW_DATA_DIR: dataDir, COREGROW_API_PORT: String(API_PORT), COREGROW_WEB_ORIGIN: WEB, COREGROW_APP_VERSION: app.getVersion(),
     FFMPEG_PATH: exe("ffmpeg"), FFPROBE_PATH: exe("ffprobe"), PATH: `${ffDir}${path.delimiter}${process.env.PATH || ""}`,
   });
   const web = start("web", process.execPath, [path.join(RES, "web", "server.js")], {
@@ -165,6 +165,8 @@ async function boot() {
   const isApi = (u) => u.startsWith(API + "/");
   // downloads (renders, .cgproj backups) come from the local server: save them instead of navigating away
   win.webContents.setWindowOpenHandler(({ url }) => {
+    // the version badge in the app's header: CoreGrow → Check for Updates…
+    if (url.startsWith("coregrow://check-updates")) { updater.checkNow({ manual: true }).catch(() => {}); return { action: "deny" }; }
     if (isApi(url)) { win.webContents.downloadURL(url); return { action: "deny" }; }
     if (url === "about:blank") {
       // the editor opens a blank tab first, then points it at the signed download link

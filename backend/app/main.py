@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 import time
 import uuid
@@ -74,4 +75,5 @@ for r in (auth.router, media.router, projects.router, ai.router, aiedit.router, 
 
 @app.get("/health", tags=["system"])
 def health():
-    return {"status": "ok", "service": "coregrow-api"}
+    # the desktop app passes its version so the header can show it (none when run as a plain server)
+    return {"status": "ok", "service": "coregrow-api", "version": os.environ.get("COREGROW_APP_VERSION") or None}

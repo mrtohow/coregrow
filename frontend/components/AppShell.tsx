@@ -7,7 +7,7 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, ReactNode, useContext, useEffect, useRef, useState } from "react";
-import { api, useApi } from "@/lib/api";
+import { API_URL, api, useApi } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { Loading } from "./ui";
 
@@ -104,6 +104,19 @@ export const useMe = () => useContext(MeCtx);
 export function Logo({ className = "h-7 w-7" }: { className?: string }) {
   // eslint-disable-next-line @next/next/no-img-element
   return <img src="/logo-mark.svg" alt="" className={className} />;
+}
+
+/** The desktop app's version; click to check for a newer one (new features arrive as in-app updates). */
+function AppVersion() {
+  const [v, setV] = useState<string | null>(null);
+  useEffect(() => {
+    fetch(API_URL.replace(/\/api\/v1$/, "") + "/health").then((r) => r.json()).then((h) => setV(h?.version || null)).catch(() => {});
+  }, []);
+  if (!v) return null;
+  return (
+    <button className="shrink-0 rounded-md border border-ink-700 px-1.5 py-0.5 text-[10px] text-ink-300 hover:border-brand-500 hover:text-brand-300"
+      title="Check for updates" onClick={() => window.open("coregrow://check-updates")}>v{v}</button>
+  );
 }
 
 function Notifications() {
@@ -242,6 +255,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Logo className="h-6 w-6" />
                 <span className="text-sm font-semibold tracking-tight">Core<span className="text-brand-400">Grow</span></span>
               </Link>
+              <AppVersion />
               <HistoryNav />
               <span className="hidden truncate text-xs text-ink-300 sm:inline">{me.profile?.company || "CoreGrow"} · <span className="capitalize">{me.user.role}</span></span>
             </div>
