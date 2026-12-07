@@ -219,3 +219,29 @@ def test_footage_steps_find_my_latest_project(auth):
     assert workforce._project_id(ctx("go"), {"project_id": stranger.id}) == new.id  # never another owner's project
     db.rollback()
     db.close()
+
+
+def test_free_form_plan_params_reach_the_steps(env, monkeypatch):
+    """Structured outputs close every object, which would empty a plan step's free-form params ({}): such schemas
+    ask for JSON in the prompt instead, so 'target_seconds' and 'versions' reach the edit step."""
+    from app.agents import llm, workforce
+    env(ANTHROPIC_API_KEY=FAKE_KEY)
+    plan = ('Here is the plan:\n```json\n{"summary": "Edit", "steps": [{"key": "s1", "agent": "video_producer", '
+            '"action": "auto_edit", "description": "30 s edit", "params": {"target_seconds": 30, '
+            '"versions": ["youtube", "reels_tiktok_shorts"]}, "depends_on": []}]}\n```')
+    msgs = fake_client(monkeypatch, [reply([text(plan)])])
+    out = llm.complete_json("s", "plan it", workforce.PLAN_SCHEMA)
+    assert out["data"]["steps"][0]["params"] == {"target_seconds": 30, "versions": ["youtube", "reels_tiktok_shorts"]}
+    assert "format" not in msgs.calls[0]["output_config"]  # not forced through the closed-object format
+    assert "JSON schema" in msgs.calls[0]["messages"][0]["content"][-1]["text"]
+    # schemas with only named fields still use structured outputs
+    fake_client(monkeypatch, [reply([text('{"a": "x"}')])])
+    from app.agents import llm_claude
+    assert not llm_claude._has_open_object({"type": "object", "properties": {"a": {"type": "string"}}})
+
+
+def test_edit_versions_understand_plain_words():
+    from app.agents.workforce import _version_key
+    assert [_version_key(v) for v in ("9:16 Reels", "vertical", "TikTok", "16:9", "YouTube", "square", "reels_tiktok_shorts", "4k")] == \
+        ["reels_tiktok_shorts", "reels_tiktok_shorts", "reels_tiktok_shorts", "youtube", "youtube", "square_feed",
+         "reels_tiktok_shorts", None]

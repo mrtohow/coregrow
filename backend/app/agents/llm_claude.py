@@ -78,6 +78,18 @@ def _strict(schema: Any) -> Any:
     return schema
 
 
+def _has_open_object(schema: Any) -> bool:
+    """A free-form object ({"type": "object"} with no properties, e.g. a plan step's params). Structured outputs
+    must close every object, which would force it to be empty ({}), so such schemas ask for JSON in the prompt."""
+    if isinstance(schema, dict):
+        if schema.get("type") == "object" and "properties" not in schema and schema.get("additionalProperties") is not False:
+            return True
+        return any(_has_open_object(v) for v in schema.values())
+    if isinstance(schema, list):
+        return any(_has_open_object(x) for x in schema)
+    return False
+
+
 def _parse_json(text: str) -> Dict[str, Any]:
     try:
         return json.loads(text)
@@ -125,7 +137,7 @@ def complete_json(system: str, user: str, schema: Dict[str, Any], name: str = "r
 
     try:
         try:
-            resp = call(True)
+            resp = call(not _has_open_object(schema))
         except anthropic.BadRequestError as exc:
             if "schema" not in str(exc).lower():
                 raise

@@ -384,6 +384,30 @@ def _project_media(ctx: Ctx, p: Dict[str, Any]) -> List[MediaFile]:
     return ms
 
 
+_REVIEW_PARTS = (("composition", "Composition"), ("framing", "Framing"), ("lighting", "Lighting"),
+                 ("skin_tones", "Skin tones"), ("shot_value", "Shot value"))
+
+
+def _feedback_text(e: Dict[str, Any]) -> str:
+    """One clip's section of the report the owner reads: the AI's creative review first, then measured issues."""
+    score = e.get("score")
+    lines = [f"{e['filename']}" + (f" — technical score {round(score)}/100" if isinstance(score, (int, float)) else "")]
+    review = e.get("creative_review") or {}
+    for key, label in _REVIEW_PARTS:
+        if str(review.get(key) or "").strip():
+            lines.append(f"{label}: {str(review[key]).strip()}")
+    tips = [i for i in review.get("improvements") or [] if isinstance(i, dict) and i.get("what")]
+    if tips:
+        lines.append("What to improve:")
+        lines += [f"• {i['what']}" + (f" → {i['how']}" if i.get("how") else "") + (f" ({i['why']})" if i.get("why") else "")
+                  for i in tips]
+    tech = e.get("technical_issues") or []
+    if tech:
+        lines.append("Technical checks:")
+        lines += [f"• {i['what']} → {i['how_to_fix']}" for i in tech if i.get("what")]
+    return "\n".join(lines)
+
+
 def footage_feedback(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     """Professional feedback: measured technical issues + vision critique of keyframes."""
     ms = _project_media(ctx, p)
@@ -402,8 +426,7 @@ def footage_feedback(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
                         images=frames)
             entry["creative_review"] = r["data"]
         report.append(entry)
-    body = "\n\n".join(f"{e['filename']} — score {e['score']}\n" + "\n".join(f"• {i['what']} → {i['how_to_fix']}" for i in e["technical_issues"])
-                       for e in report)
+    body = "\n\n".join(_feedback_text(e) for e in report)
     item = ctx.content("feedback", "Footage feedback report", body, {"clips": report})
     return {"content_item_ids": [item.id], "summary_for_next": {"clips": [{"file": e["filename"], "score": e["score"]} for e in report]}}
 
@@ -423,6 +446,20 @@ def _keyframes(m: MediaFile, n: int) -> List[bytes]:
     return out
 
 
+def _version_key(v: Any) -> Optional[str]:
+    """Map the AI's or owner's wording ("9:16 Reels", "vertical", "TikTok", "16:9", "square") to a social version."""
+    t = str(v or "").lower()
+    if t in autoedit.SOCIAL_VERSIONS:
+        return t
+    if any(k in t for k in ("9:16", "reel", "tiktok", "short", "vertical", "portrait", "story", "stories")):
+        return "reels_tiktok_shorts"
+    if any(k in t for k in ("1:1", "square", "feed")):
+        return "square_feed"
+    if any(k in t for k in ("16:9", "youtube", "horizontal", "landscape", "wide")):
+        return "youtube"
+    return None
+
+
 def auto_edit(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     ms = _project_media(ctx, p)
     music = None
@@ -434,7 +471,13 @@ def auto_edit(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
             beats = autoedit.detect_beats(ensure_local(mm.storage_key, f"src/{mm.id}"))
     media = [{"id": m.id, "filename": m.filename, "analysis": m.analysis, "audio": m.audio, "order": i}
              for i, m in enumerate(ms)]
-    w, h, fps = cgproj.default_timeline_settings(ms)
+    wanted = [k for k in dict.fromkeys(_version_key(v) for v in (p.get("versions") or [])) if k]
+    wide = [m for m in ms if m.width and m.height and m.width >= m.height]
+    tall = [m for m in ms if m.width and m.height and m.width < m.height]
+    # the main edit follows the footage (16:9 when most clips are horizontal, or when asked for); the versions asked
+    # for ("a vertical version for Reels") are made as extra timelines next to it
+    landscape = "youtube" in wanted or len(wide) >= len(tall)
+    w, h, fps = cgproj.default_timeline_settings((wide if landscape else tall) + ms)
     res = autoedit.build_timeline(media, float(p.get("target_seconds", 30)), p.get("style", "smooth"), music, beats, w, h, fps)
     pid = _project_id(ctx, p)
     tl = Timeline(project_id=pid, name="AI Edit", width=w, height=h, fps=fps)
@@ -442,8 +485,10 @@ def auto_edit(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     ctx.db.flush()
     cgproj.apply_document(ctx.db, tl, res["document"], ctx.owner_id)
     created = [tl.id]
-    for v in p.get("versions", []):
-        if v in autoedit.SOCIAL_VERSIONS and v != "youtube":
+    for v in wanted:
+        if v == "youtube" or (v == "reels_tiktok_shorts" and h > w):  # the main edit already is this shape
+            continue
+        if v in autoedit.SOCIAL_VERSIONS:
             doc = autoedit.social_version(cgproj.to_document(ctx.db, tl), v)
             t2 = Timeline(project_id=pid, name=doc.timeline.name, width=doc.timeline.width, height=doc.timeline.height, fps=fps)
             ctx.db.add(t2)
@@ -542,9 +587,12 @@ def plan_instruction(db: Session, task: AITask) -> Dict[str, Any]:
         f"{json.dumps(catalogue)}. Use short keys like s1, s2; depends_on lists keys whose output a step needs. "
         "Typical params: research.trending_topics{subject,count,audience}; strategist.video_ideas{count,brief}; "
         "strategist.scripts{brief}; strategist.captions{platforms}; strategist.content_calendar{days,frequency}; "
-        "designer.thumbnails{count,format}; video_producer.auto_edit{target_seconds,style,versions}; "
+        "designer.thumbnails{count,format}; video_producer.auto_edit{target_seconds,style,versions: any of 'youtube' (16:9), 'reels_tiktok_shorts' (9:16), 'square_feed' (1:1)}; "
         "publisher.prepare_posts{} (this only requests owner approval: publishing is never automatic). "
-        f"Project context id: {task.project_id or 'none'}.\n\nINSTRUCTION: {task.instruction}"), PLAN_SCHEMA)
+        + (f"Project context id: {task.project_id}. " if task.project_id else
+           "No project is open: footage steps automatically use the project the owner names, else their most recently "
+           "opened project with footage, so don't mention linking a project. ")
+        + "Write the summary to the owner in plain words.\n\nINSTRUCTION: " + task.instruction), PLAN_SCHEMA)
     return {"plan": validate_plan(r["data"]), "tokens": ctx.tokens}
 
 
