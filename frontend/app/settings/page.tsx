@@ -113,12 +113,13 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
   const [claude, setClaude] = useState("");
   const [gid, setGid] = useState("");
   const [gsecret, setGsecret] = useState("");
+  const [meta, setMeta] = useState({ id: "", secret: "", config: "" });
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const save = async (key: string, json: Record<string, string>, done: string) => {
     setBusy(key); setMsg(null); setErr(null);
-    try { await api("/system/app-keys", { method: "PUT", json }); setMsg(done); setOpenai(""); setClaude(""); setGid(""); setGsecret(""); st.reload(); onChange(); }
+    try { await api("/system/app-keys", { method: "PUT", json }); setMsg(done); setOpenai(""); setClaude(""); setGid(""); setGsecret(""); setMeta({ id: "", secret: "", config: "" }); st.reload(); onChange(); }
     catch (e: any) { setErr(e.message); } finally { setBusy(null); }
   };
   const d = st.data;
@@ -199,6 +200,25 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
           <Button loading={busy === "google"} disabled={!gid.trim() && !gsecret.trim()}
             onClick={() => save("google", { ...(gid.trim() ? { google_client_id: gid } : {}), ...(gsecret.trim() ? { google_client_secret: gsecret } : {}) }, "Google credentials saved. Click Connect next to YouTube.")}>Save</Button>
         </div>
+        {d.meta && <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.meta.app_id_set && d.meta.app_secret_set && d.meta.config_id_set} /> Facebook + Instagram (one Meta app)</div>
+          <ol className="list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
+            <li>Instagram must be a <b>professional</b> account (Business or Creator) linked to your <b>Facebook Page</b>.</li>
+            <li>On <a className="text-brand-400 underline" href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">developers.facebook.com → My Apps</a>, click <b>Create app</b> and choose the <b>Business</b> type.</li>
+            <li>Add <b>Facebook Login for Business</b>. Under <b>Configurations → Create</b>, choose <b>User access token</b> and these permissions: <code className="text-ink-100">pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, instagram_content_publish</code>. Copy the <b>Configuration ID</b>.</li>
+            <li><b>App settings → Basic</b>: copy the <b>App ID</b> and <b>App secret</b>.</li>
+            <li>Leave the app in <b>Development</b> mode. You are its admin, so it can post to your own Page and Instagram without App Review. Facebook allows these return addresses automatically in Development mode; if it asks, add them under Valid OAuth Redirect URIs:<br />{d.meta.redirect_uris.map((u: string) => <code key={u} className="block select-all break-all text-ink-100">{u}</code>)}</li>
+            <li>Paste the three values below, save, then click <b>Connect</b> next to Facebook and Instagram.</li>
+          </ol>
+          <div><Label>{d.meta.app_id_set ? `App ID (set ${d.meta.app_id_hint})` : "App ID"}</Label>
+            <Input autoComplete="off" spellCheck={false} inputMode="numeric" value={meta.id} onChange={(e) => setMeta({ ...meta, id: e.target.value })} /></div>
+          <div><Label>{d.meta.app_secret_set ? "App secret (set)" : "App secret"}</Label>
+            <Input type="password" autoComplete="off" spellCheck={false} value={meta.secret} onChange={(e) => setMeta({ ...meta, secret: e.target.value })} /></div>
+          <div><Label>{d.meta.config_id_set ? "Configuration ID (set)" : "Configuration ID"}</Label>
+            <Input autoComplete="off" spellCheck={false} inputMode="numeric" value={meta.config} onChange={(e) => setMeta({ ...meta, config: e.target.value })} /></div>
+          <Button loading={busy === "meta"} disabled={!meta.id.trim() && !meta.secret.trim() && !meta.config.trim()}
+            onClick={() => save("meta", { ...(meta.id.trim() ? { meta_app_id: meta.id } : {}), ...(meta.secret.trim() ? { meta_app_secret: meta.secret } : {}), ...(meta.config.trim() ? { meta_config_id: meta.config } : {}) }, "Meta app saved and checked with Facebook. Click Connect next to Facebook and Instagram.")}>Save and check</Button>
+        </div>}
       </div>
       {msg && <p className="mt-4 text-sm text-emerald-300">{msg}</p>}
       <ErrorBox error={err} />

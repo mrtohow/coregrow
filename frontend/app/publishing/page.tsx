@@ -17,6 +17,9 @@ export default function Publishing() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const connected = (accounts.data || []).filter((a) => a.status === "connected");
+  const providers = useApi<any[]>("/social/providers");
+  const chosen = connected.find((a) => a.id === sel.account);
+  const publicOnly = !!providers.data?.find((p) => p.platform === chosen?.platform)?.public_only;
 
   return (
     <>
@@ -35,13 +38,13 @@ export default function Publishing() {
                 <div><Label>Account</Label><Select value={sel.account} onChange={(e) => setSel({ ...sel, account: e.target.value })}>
                   <option value="">Choose…</option>{connected.map((a) => <option key={a.id} value={a.id}>{a.platform} · {a.account_name}</option>)}</Select></div>
                 <div><Label hint="blank = as soon as possible">When</Label><Input type="datetime-local" value={sel.at} onChange={(e) => setSel({ ...sel, at: e.target.value })} /></div>
-                <div><Label>Visibility</Label><Select value={sel.privacy} onChange={(e) => setSel({ ...sel, privacy: e.target.value })}>
-                  <option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></Select></div>
+                <div><Label hint={publicOnly ? "this platform has no private posts" : undefined}>Visibility</Label><Select value={publicOnly ? "public" : sel.privacy} disabled={publicOnly} onChange={(e) => setSel({ ...sel, privacy: e.target.value })}>
+                  {!publicOnly && <><option value="private">Private</option><option value="unlisted">Unlisted</option></>}<option value="public">Public</option></Select></div>
                 <ErrorBox error={err} />
                 <Button loading={busy} disabled={!sel.item || !sel.account} onClick={async () => {
                   setBusy(true); setErr(null);
                   try {
-                    await api("/publishing/schedule", { method: "POST", json: { content_item_id: sel.item, social_account_id: sel.account, privacy: sel.privacy, scheduled_at: sel.at ? new Date(sel.at).toISOString() : null } });
+                    await api("/publishing/schedule", { method: "POST", json: { content_item_id: sel.item, social_account_id: sel.account, privacy: publicOnly ? "public" : sel.privacy, scheduled_at: sel.at ? new Date(sel.at).toISOString() : null } });
                     posts.reload(); approved.reload();
                   } catch (e: any) { setErr(e.message); }
                   setBusy(false);

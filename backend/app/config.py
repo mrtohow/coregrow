@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     public_api_url: str = "http://localhost:8000"
     google_client_id: Optional[str] = None
     google_client_secret: Optional[str] = None
+    # Facebook Pages + Instagram (one Meta app). The config id comes from Facebook Login for Business.
+    meta_app_id: Optional[str] = None
+    meta_app_secret: Optional[str] = None
+    meta_config_id: Optional[str] = None
 
     @property
     def is_production(self) -> bool:

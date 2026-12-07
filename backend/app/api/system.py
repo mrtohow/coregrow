@@ -111,6 +111,9 @@ class AppKeysIn(_BM):
     anthropic_api_key: _Opt[str] = None     # Claude
     claude_model: _Opt[str] = None          # claude-opus-5-5 | claude-sonnet-5-5 | claude-haiku-5-5
     ai_provider: _Opt[str] = None           # openai | claude (which one runs text AI)
+    meta_app_id: _Opt[str] = None           # Facebook + Instagram (one Meta app)
+    meta_app_secret: _Opt[str] = None
+    meta_config_id: _Opt[str] = None        # Facebook Login for Business configuration (needed for Instagram)
 
 
 @router.get("/system/app-keys")
@@ -146,6 +149,13 @@ def save_app_keys(body: AppKeysIn, request: Request, db: Session = Depends(get_d
         problem = appkeys.test_claude(values["anthropic_api_key"], values.get("claude_model"))
         if problem:
             raise HTTPException(400, problem)
+    if values.get("meta_app_id") or values.get("meta_app_secret"):
+        s = get_settings()
+        app_id, secret = values.get("meta_app_id", s.meta_app_id), values.get("meta_app_secret", s.meta_app_secret)
+        if app_id and secret:
+            problem = appkeys.test_meta(app_id, secret)
+            if problem:
+                raise HTTPException(400, problem)
     if values.get("ai_provider") == "claude" and not (values.get("anthropic_api_key") or get_settings().anthropic_api_key):
         raise HTTPException(400, "Save a Claude API key first, then choose Claude.")
     if values.get("ai_provider") == "openai" and not (values.get("openai_api_key") or get_settings().openai_api_key):

@@ -284,6 +284,8 @@ def schedule(body: ScheduleIn, request: Request, db: Session = Depends(get_db), 
         raise HTTPException(400, f"{provider.display} publishing is not available yet. {provider.requirements}")
     if acct.status != "connected":
         raise HTTPException(400, "Reconnect this account first")
+    if provider.public_only and body.privacy != "public":
+        raise HTTPException(400, f"{provider.display} posts are always public. Choose Public to post here.")
     when = body.scheduled_at or utcnow()
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
@@ -379,10 +381,11 @@ def connect(platform: str, user: User = Depends(require_role("owner"))):
 def callback(platform: str, request: Request, code: str = Query(None), state: str = Query(...), error: Optional[str] = None,
              db: Session = Depends(get_db)):
     front = get_settings().frontend_origins[0]
+    done = RedirectResponse
     if get_settings().desktop_mode:
         # the desktop app opens Google sign-in in the normal browser, which has no CoreGrow session:
         # show a plain "done" page there; the app's Settings page refreshes when you switch back to it
-        def RedirectResponse(url: str):  # noqa: N802
+        def done(url: str):
             from fastapi.responses import HTMLResponse
             ok = "connected=" in url
             text = (f"{platform.title()} is connected." if ok else f"Couldn't connect {platform.title()}. CoreGrow shows the reason under notifications.")
@@ -394,25 +397,31 @@ def callback(platform: str, request: Request, code: str = Query(None), state: st
     except jwt.PyJWTError:
         raise HTTPException(400, "Invalid or expired connection request")
     if error or not code:
-        return RedirectResponse(f"{front}/settings?social_error={platform}")
+        return done(f"{front}/settings?social_error={platform}")
+    if st.get("p") != platform:
+        raise HTTPException(400, "Invalid or expired connection request")
     p = get_provider(platform)
     try:
         tokens = p.exchange(code)
-        info = p.account_info(tokens)
+        # one sign-in can give several accounts (e.g. every Facebook Page the owner manages)
+        infos = p.accounts(tokens) if hasattr(p, "accounts") else [{**p.account_info(tokens), "tokens": tokens}]
     except ProviderError as exc:
         db.add(Notification(user_id=st["sub"], kind="error", title=f"{p.display} connection failed", body=str(exc)))
         db.commit()
-        return RedirectResponse(f"{front}/settings?social_error={platform}")
-    acct = db.query(SocialAccount).filter_by(owner_id=st["sub"], platform=platform, external_id=info["external_id"]).first()
-    if not acct:
-        acct = SocialAccount(owner_id=st["sub"], platform=platform, external_id=info["external_id"])
-        db.add(acct)
-    acct.account_name = info["account_name"]
-    acct.encrypted_tokens = CredentialVault().encrypt(tokens)
-    acct.scopes, acct.status = tokens.get("scope", "").split(), "connected"
-    audit(db, request, st["sub"], "social.connect", "social_account", acct.id, platform=platform)
+        return done(f"{front}/settings?social_error={platform}")
+    vault = CredentialVault()
+    for info in infos:
+        acct = db.query(SocialAccount).filter_by(owner_id=st["sub"], platform=platform, external_id=info["external_id"]).first()
+        if not acct:
+            acct = SocialAccount(owner_id=st["sub"], platform=platform, external_id=info["external_id"])
+            db.add(acct)
+        acct.account_name = info["account_name"]
+        acct.encrypted_tokens = vault.encrypt(info["tokens"])
+        acct.scopes, acct.status = (tokens.get("scope") or "").split(), "connected"
+        db.flush()
+        audit(db, request, st["sub"], "social.connect", "social_account", acct.id, platform=platform)
     db.commit()
-    return RedirectResponse(f"{front}/settings?connected={platform}")
+    return done(f"{front}/settings?connected={platform}")
 
 
 @router.delete("/social/accounts/{aid}")

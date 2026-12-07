@@ -82,7 +82,7 @@ export function SocialConnections({ owner, onChange }: { owner: boolean; onChang
               ))}
               {!p.available && (
                 <p className="mt-2 text-[11px] text-ink-400">
-                  {p.implemented ? <>Add your Google (YouTube) keys in <Link href="/settings#ai" className="text-brand-300">Settings → AI &amp; connections</Link>, then press Connect.</>
+                  {p.implemented ? <>Add your {p.platform === "youtube" ? "Google (YouTube)" : "Meta app"} keys in <Link href="/settings#ai" className="text-brand-300">Settings → AI &amp; connections</Link>, then press Connect.</>
                     : <>{p.name} only lets apps post after it approves them: {p.requirements}</>}
                 </p>
               )}

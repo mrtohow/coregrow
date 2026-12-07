@@ -18,6 +18,9 @@ FIELDS = {  # API field -> .env variable, accepted format
     "anthropic_api_key": ("ANTHROPIC_API_KEY", re.compile(r"^sk-ant-[A-Za-z0-9_\-]{20,300}$")),
     "claude_model": ("CLAUDE_MODEL", re.compile(r"^(claude-opus-5-5|claude-sonnet-5-5|claude-haiku-5-5)$")),
     "ai_provider": ("AI_PROVIDER", re.compile(r"^(openai|claude)$")),
+    "meta_app_id": ("META_APP_ID", re.compile(r"^[0-9]{6,25}$")),
+    "meta_app_secret": ("META_APP_SECRET", re.compile(r"^[a-f0-9]{32}$")),
+    "meta_config_id": ("META_CONFIG_ID", re.compile(r"^[0-9]{6,25}$")),
 }
 
 # What the owner can pick in Settings: cost is relative to the main model (OpenAI's prices change; see their pricing page)
@@ -46,6 +49,7 @@ def _hint(v: Optional[str]) -> Optional[str]:
 
 def status() -> Dict:
     from app.agents import llm, llm_claude
+    from app.publishing.providers import PROVIDERS
     s = get_settings()
     return {"editable": editable(),
             "provider": llm.provider(),
@@ -54,7 +58,10 @@ def status() -> Dict:
                        "models": llm_claude.MODELS},
             "google": {"client_id_set": bool(s.google_client_id), "client_secret_set": bool(s.google_client_secret),
                        "client_id_hint": _hint(s.google_client_id),
-                       "redirect_uri": f"{s.public_api_url}{s.api_prefix}/social/youtube/callback"}}
+                       "redirect_uri": f"{s.public_api_url}{s.api_prefix}/social/youtube/callback"},
+            "meta": {"app_id_set": bool(s.meta_app_id), "app_secret_set": bool(s.meta_app_secret),
+                     "config_id_set": bool(s.meta_config_id), "app_id_hint": _hint(s.meta_app_id),
+                     "redirect_uris": [PROVIDERS[p].redirect_uri() for p in ("facebook", "instagram")]}}
 
 
 def validate(field: str, value: str) -> str:
@@ -66,7 +73,10 @@ def validate(field: str, value: str) -> str:
                           "openai_model": "Choose GPT-5, GPT-5 mini or GPT-5 nano.",
                           "anthropic_api_key": "That doesn't look like a Claude API key (it starts with sk-ant-).",
                           "claude_model": "Choose Claude Opus 5.5, Sonnet 5.5 or Haiku 5.5.",
-                          "ai_provider": "Choose OpenAI or Claude."}[field])
+                          "ai_provider": "Choose OpenAI or Claude.",
+                          "meta_app_id": "That doesn't look like a Meta App ID (only digits, from App settings → Basic).",
+                          "meta_app_secret": "That doesn't look like a Meta App secret (32 letters and numbers, from App settings → Basic).",
+                          "meta_config_id": "That doesn't look like a Configuration ID (only digits, from Facebook Login for Business → Configurations)."}[field])
     return value
 
 
@@ -155,3 +165,18 @@ def test_saved() -> Optional[str]:
     if not key:
         return "No OpenAI key is saved yet."
     return test_openai(key)
+
+
+def test_meta(app_id: str, secret: str) -> Optional[str]:
+    """Ask Meta for an app token: it only succeeds when the App ID and App secret belong together."""
+    import httpx
+
+    from app.publishing.providers import GRAPH
+    try:
+        r = httpx.get(f"{GRAPH}/oauth/access_token", params={"client_id": app_id, "client_secret": secret,
+                                                             "grant_type": "client_credentials"}, timeout=20)
+    except httpx.HTTPError:
+        return "Couldn't reach Facebook to check the app. Check your internet connection and try again."
+    if r.status_code != 200 or "access_token" not in r.json():
+        return "Facebook didn't accept that App ID and App secret together. Copy both again from App settings → Basic."
+    return None
