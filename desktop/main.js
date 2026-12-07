@@ -199,15 +199,44 @@ async function boot() {
   win.on("swipe", (_e, dir) => { if (dir === "left") goHistory(-1); else if (dir === "right") goHistory(1); });
   win.on("app-command", (_e, cmd) => { if (cmd === "browser-backward") goHistory(-1); else if (cmd === "browser-forward") goHistory(1); });
   win.on("closed", () => { win = null; });
+  // the editor has unsaved edits and blocks closing: ask, instead of silently staying open
+  win.webContents.on("will-prevent-unload", (ev) => {
+    const r = dialog.showMessageBoxSync(win, { type: "warning", buttons: ["Quit without saving", "Cancel"], defaultId: 1, cancelId: 1,
+      message: "You have unsaved changes", detail: "Quit CoreGrow and lose the edits made since the last save? (Cancel, then ⌘S to save.)" });
+    if (r === 0) ev.preventDefault();  // preventDefault here = ignore the page's guard and close
+  });
   await win.loadURL(`${WEB}/`);
 }
 
 if (primary) app.whenReady().then(boot);
 app.on("window-all-closed", () => app.quit());
-let stopped = false;
+let stopped = false, stopping = false;
+/**
+ * Quitting: close the editor window FIRST (it may ask about unsaved edits), and only once it has closed stop the
+ * servers and exit. Before, the servers stopped first and an unsaved-edits guard then silently kept the window
+ * open, leaving CoreGrow stuck half-quit until it was force-quit.
+ */
 app.on("before-quit", (e) => {
   if (stopped || !primary) return;
-  e.preventDefault();               // finish shutting the servers down first
-  stopAll().finally(() => { try { updater.onQuit(); } catch {} stopped = true; app.exit(0); });
+  e.preventDefault();
+  if (stopping) return;
+  if (win && !win.isDestroyed()) { win.close(); return; }  // "closed" → window-all-closed → quit again → shutdown
+  shutdown();
 });
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  watchdog();
+  stopAll().finally(() => { try { updater.onQuit(); } catch {} stopped = true; app.exit(0); });
+}
+/** Last resort: a tiny outside process ends CoreGrow if it is somehow still running 20 s after quitting started. */
+function watchdog() {
+  try {
+    const pid = String(process.pid);
+    const c = IS_WIN
+      ? spawn("cmd", ["/c", `timeout /t 20 /nobreak >nul & taskkill /pid ${pid} /T /F`], { detached: true, stdio: "ignore", windowsHide: true })
+      : spawn("/bin/sh", ["-c", `sleep 20; kill -0 ${pid} 2>/dev/null && kill -9 ${pid}`], { detached: true, stdio: "ignore" });
+    c.unref();
+  } catch {}
+}
 process.on("exit", () => { for (const c of children) if (c.exitCode === null) signal(c, "SIGKILL"); });
