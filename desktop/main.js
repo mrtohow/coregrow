@@ -17,6 +17,7 @@ const RES = app.isPackaged ? process.resourcesPath : path.join(__dirname, "build
 const IS_WIN = process.platform === "win32";
 
 let dataDir, logsDir, splash, win;
+const INTRO_MS = 2300, EXIT_MS = 520;  // splash.html: logo draw-on, then its exit animation
 const children = [];
 let quitting = false;
 
@@ -132,8 +133,9 @@ async function boot() {
   fs.mkdirSync(logsDir, { recursive: true });
   menu();
 
-  splash = new BrowserWindow({ width: 420, height: 300, frame: false, resizable: false, show: true, backgroundColor: "#0b1220" });
+  splash = new BrowserWindow({ width: 460, height: 320, frame: false, resizable: false, show: true, backgroundColor: "#0b1220" });
   splash.loadFile(path.join(__dirname, "splash.html"));
+  const introFrom = Date.now();
 
   for (const p of [API_PORT, WEB_PORT]) {
     if (!(await portFree(p))) return fail("CoreGrow cannot start", `Port ${p} on this computer is already in use (is CoreGrow already running?). Close the other program and try again.`);
@@ -181,7 +183,18 @@ async function boot() {
     ev.preventDefault();
     if (isApi(url)) win.webContents.downloadURL(url); else if (/^https?:/.test(url)) shell.openExternal(url);
   });
-  win.once("ready-to-show", () => { win.show(); if (splash) { splash.destroy(); splash = null; } updater.init(); });
+  // let the logo intro finish drawing (about 2 s), play its exit (the mark shoots off along its arrow), then open
+  win.once("ready-to-show", async () => {
+    if (splash && !splash.isDestroyed()) {
+      const wait = INTRO_MS - (Date.now() - introFrom);
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      try { await splash.webContents.executeJavaScript("document.body.classList.add('out')"); } catch {}
+      await new Promise((r) => setTimeout(r, EXIT_MS));
+    }
+    win.show();
+    if (splash) { splash.destroy(); splash = null; }
+    updater.init();
+  });
   // trackpad swipe (macOS) and the mouse's back / forward buttons (Windows)
   win.on("swipe", (_e, dir) => { if (dir === "left") goHistory(-1); else if (dir === "right") goHistory(1); });
   win.on("app-command", (_e, cmd) => { if (cmd === "browser-backward") goHistory(-1); else if (cmd === "browser-forward") goHistory(1); });

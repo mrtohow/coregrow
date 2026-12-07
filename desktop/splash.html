@@ -4,24 +4,79 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'">
 <title>CoreGrow</title>
+<!--
+  Intro: the G draws itself in one stroke (bar → round the bowl → up the arrow), the arrowhead snaps on with a
+  ripple, the mark settles, the name types in. While the app starts the arrow keeps nudging upward.
+  Exit (main.js adds class "out" when the editor is ready): the mark shoots off up-right along its own arrow.
+  All CSS, so it runs under the strict Content-Security-Policy; reduced motion shows the finished mark.
+-->
 <style>
-  html, body { margin: 0; height: 100%; background: #0b1220; color: #e6edf7; font: 14px -apple-system, "Segoe UI", system-ui, sans-serif; -webkit-app-region: drag; }
-  .wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
-  .mark { width: 56px; height: 56px; border-radius: 14px; background: #1688FF; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 26px; color: #fff; }
-  h1 { margin: 0; font-size: 18px; font-weight: 600; } h1 span { color: #1688FF; }
-  p { margin: 0; color: #8fa3bf; font-size: 12px; }
-  .bar { width: 160px; height: 3px; background: #1c2a40; border-radius: 2px; overflow: hidden; }
-  .bar i { display: block; width: 40%; height: 100%; background: #1688FF; animation: slide 1.1s ease-in-out infinite; }
+  :root { --blue: #1688FF; --bg: #0b1220; --ink: #e6edf7; --muted: #8fa3bf; --ease: cubic-bezier(.65,0,.35,1); --pop: cubic-bezier(.34,1.56,.64,1); }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px -apple-system, "Segoe UI", system-ui, sans-serif;
+    -webkit-app-region: drag; overflow: hidden; }
+  body::before { content: ""; position: fixed; inset: -40%; background: radial-gradient(circle at 50% 42%, rgba(22,136,255,.22), transparent 42%);
+    opacity: 0; animation: fade .9s ease-out .9s forwards; }
+  .wrap { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+
+  /* ---- the mark */
+  .mark { width: 104px; height: 101px; overflow: visible; animation: settle .7s var(--pop) 1.25s both; transform-origin: 50% 55%; }
+  .mark path { fill: none; stroke: var(--blue); stroke-width: 52; stroke-linecap: round; stroke-linejoin: round; }
+  .stroke { stroke-dasharray: 1 1; stroke-dashoffset: 1; opacity: 0; animation: draw 1.15s var(--ease) .15s forwards; }
+  .head { opacity: 0; transform-box: fill-box; transform-origin: 100% 0; animation: head .45s var(--pop) 1.12s forwards; }
+  .ripple { fill: none; stroke: #6fb6ff; stroke-width: 22; opacity: 0; transform-box: fill-box; transform-origin: center; animation: ripple .8s ease-out 1.2s; }
+  .tip { transform-box: view-box; animation: nudge 1.6s ease-in-out 2.4s infinite; }
+
+  /* ---- the name */
+  h1 { margin: 6px 0 0; font-size: 22px; font-weight: 650; letter-spacing: .01em; display: flex; }
+  h1 b { font-weight: inherit; display: inline-block; opacity: 0; transform: translateY(8px); animation: rise .45s var(--pop) forwards; }
+  h1 b:nth-child(n+5) { color: var(--blue); }
+  h1 b:nth-child(1) { animation-delay: 1.35s } h1 b:nth-child(2) { animation-delay: 1.40s } h1 b:nth-child(3) { animation-delay: 1.45s }
+  h1 b:nth-child(4) { animation-delay: 1.50s } h1 b:nth-child(5) { animation-delay: 1.58s } h1 b:nth-child(6) { animation-delay: 1.63s }
+  h1 b:nth-child(7) { animation-delay: 1.68s } h1 b:nth-child(8) { animation-delay: 1.73s }
+  .tag { margin: 0; color: var(--muted); font-size: 11px; opacity: 0; animation: fade .6s ease-out 1.9s forwards; }
+  .status { margin: 0; color: var(--muted); font-size: 12px; opacity: 0; animation: fade .5s ease-out 2.2s forwards; }
+  .bar { width: 160px; height: 3px; background: #1c2a40; border-radius: 2px; overflow: hidden; opacity: 0; animation: fade .5s ease-out 2.2s forwards; }
+  .bar i { display: block; width: 40%; height: 100%; background: var(--blue); animation: slide 1.1s ease-in-out infinite; }
+
+  /* ---- exit: shoot off along the arrow, everything else fades */
+  body.out .mark { animation: off .55s cubic-bezier(.55,0,.75,.2) forwards; }
+  body.out h1, body.out .tag, body.out .status, body.out .bar { transition: opacity .3s, transform .3s; opacity: 0 !important; transform: translateY(6px); }
+  body.out::before { animation: fadeout .5s ease-in forwards; }
+
+  @keyframes draw { 0% { opacity: 1; stroke-dashoffset: 1; } 100% { opacity: 1; stroke-dashoffset: 0; } }
+  @keyframes head { from { opacity: 1; transform: scale(0); } to { opacity: 1; transform: scale(1); } }
+  @keyframes ripple { 0% { opacity: .9; transform: scale(.2); } 100% { opacity: 0; transform: scale(2.6); } }
+  @keyframes settle { 0% { transform: scale(1); } 35% { transform: scale(1.07) rotate(-3deg); } 100% { transform: scale(1) rotate(0); } }
+  @keyframes nudge { 0%, 70%, 100% { transform: translate(0, 0); } 35% { transform: translate(14px, -14px); } }
+  @keyframes rise { to { opacity: 1; transform: translateY(0); } }
+  @keyframes fade { to { opacity: 1; } }
+  @keyframes fadeout { from { opacity: 1; } to { opacity: 0; } }
   @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+  @keyframes off {
+    0% { transform: translate(0, 0) scale(1); opacity: 1; }
+    25% { transform: translate(-10px, 10px) scale(.96); opacity: 1; }      /* wind up */
+    100% { transform: translate(340px, -340px) scale(.55); opacity: 0; }   /* along the 45° arrow */
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before { animation-duration: 1ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; }
+    .tip { animation: none; }
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="mark">C</div>
-  <h1>Core<span>Grow</span></h1>
+  <!-- CoreGrow mark: one stroke from the bar's tip round the bowl and up into the arrow -->
+  <svg class="mark" viewBox="0 0 816 789" aria-label="CoreGrow" role="img">
+    <path class="stroke" pathLength="1" d="M405 635 H595 A322 322 0 1 1 595 240 L790 25" />
+    <g class="tip">
+      <path class="head" d="M660 25 H790 V155" />
+      <circle class="ripple" cx="790" cy="25" r="60" />
+    </g>
+  </svg>
+  <h1 aria-label="CoreGrow"><b>C</b><b>o</b><b>r</b><b>e</b><b>G</b><b>r</b><b>o</b><b>w</b></h1>
+  <p class="tag">We Listen. We Seek the Solution. We Share the Success.</p>
   <div class="bar"><i></i></div>
-  <p>Starting the local server and checking your GPU…</p>
-  <p style="font-size:11px">We Listen. We Seek the Solution. We Share the Success.</p>
+  <p class="status">Starting the local server and checking your GPU…</p>
 </div>
 </body>
 </html>
