@@ -344,10 +344,36 @@ def _store_bytes(ctx: Ctx, data: bytes, filename: str) -> MediaFile:
         Path(tmp).unlink(missing_ok=True)
 
 
+def _project_id(ctx: Ctx, p: Dict[str, Any]) -> Optional[str]:
+    """The project a footage step works on: the one given (if it's the owner's), else a project named in the
+    instruction, else the owner's most recently opened project that has footage ("my latest project")."""
+    from app.models import Project
+    owned = ctx.db.query(Project).filter(Project.owner_id == ctx.owner_id, Project.status != "deleted")
+    for pid in (p.get("project_id"), ctx.project_id):
+        if pid and owned.filter(Project.id == pid).first():
+            ctx.project_id = pid
+            return pid
+    candidates = [pr for pr in owned.all()
+                  if ctx.db.query(MediaFile.id).filter(in_project(pr.id), MediaFile.owner_id == ctx.owner_id,
+                                                       MediaFile.kind == "video").first()]
+    if not candidates:
+        return None
+    text = (ctx.task.instruction or "").lower()
+    named = [pr for pr in candidates if pr.name and pr.name.lower() in text]
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+    def recent(pr):
+        ts = [t for t in (pr.last_opened_at, pr.updated_at, pr.created_at) if t]
+        return max((t if t.tzinfo else t.replace(tzinfo=timezone.utc)) for t in ts) if ts else epoch
+    pick = max(named or candidates, key=recent)
+    ctx.project_id = pick.id  # later steps (edit, captions) use the same project
+    return pick.id
+
+
 def _project_media(ctx: Ctx, p: Dict[str, Any]) -> List[MediaFile]:
-    pid = p.get("project_id") or ctx.project_id
+    pid = _project_id(ctx, p)
     if not pid:
-        raise ValueError("This step needs a project with uploaded footage (open the AI Command from a project or name one)")
+        raise ValueError("This step needs footage: create a project and upload your videos first")
     ms = ctx.db.query(MediaFile).filter(in_project(pid), MediaFile.owner_id == ctx.owner_id,
                                         MediaFile.kind == "video").order_by(MediaFile.filename).all()
     if not ms:
@@ -410,7 +436,7 @@ def auto_edit(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
              for i, m in enumerate(ms)]
     w, h, fps = cgproj.default_timeline_settings(ms)
     res = autoedit.build_timeline(media, float(p.get("target_seconds", 30)), p.get("style", "smooth"), music, beats, w, h, fps)
-    pid = p.get("project_id") or ctx.project_id
+    pid = _project_id(ctx, p)
     tl = Timeline(project_id=pid, name="AI Edit", width=w, height=h, fps=fps)
     ctx.db.add(tl)
     ctx.db.flush()

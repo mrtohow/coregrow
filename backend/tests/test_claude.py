@@ -181,3 +181,41 @@ def test_brand_background_needs_no_image_generator():
     png = _brand_background("youtube_thumbnail", {"primary": "#FF5500"}, 1)
     img = Image.open(io.BytesIO(png))
     assert img.size == design.FORMATS["youtube_thumbnail"] and len(img.resize((8, 8)).getcolors(64) or []) > 4
+
+
+def test_footage_steps_find_my_latest_project(auth):
+    """'Analyse the footage in my latest project' from the AI Command (no project open) uses the owner's most
+    recently opened project that has footage; a project named in the instruction wins."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.agents import workforce
+    from app.db import SessionLocal
+    from app.models import AITask, MediaFile, Project, User
+    db = SessionLocal()
+    owner = db.query(User).filter_by(role="owner").first()
+    now = datetime.now(timezone.utc)
+    empty = Project(owner_id=owner.id, name="Empty", last_opened_at=now)  # newest, but no footage
+    old = Project(owner_id=owner.id, name="Wedding", last_opened_at=now - timedelta(days=9))
+    new = Project(owner_id=owner.id, name="Podcast", last_opened_at=now - timedelta(days=1))
+    db.add_all([empty, old, new])
+    db.flush()
+    for pr in (old, new):
+        db.add(MediaFile(owner_id=owner.id, project_id=pr.id, filename=f"{pr.name}.mp4", kind="video",
+                         storage_key=f"x/{pr.name}.mp4", sha256=pr.id.replace("-", "")[:32] * 2, size_bytes=10, status="ready"))
+    db.flush()
+
+    def ctx(text):
+        task = AITask(owner_id=owner.id, instruction=text, status="running")
+        return NS(db=db, task=task, owner_id=owner.id, project_id=None)
+    c = ctx("Analyse the footage in my latest project")
+    assert [m.filename for m in workforce._project_media(c, {})] == ["Podcast.mp4"] and c.project_id == new.id
+    assert workforce._project_id(ctx("edit my wedding video"), {}) == old.id
+    other = User(email="x@example.com", password_hash="x", role="owner")
+    db.add(other)
+    db.flush()
+    stranger = Project(owner_id=other.id, name="Theirs")
+    db.add(stranger)
+    db.flush()
+    assert workforce._project_id(ctx("go"), {"project_id": stranger.id}) == new.id  # never another owner's project
+    db.rollback()
+    db.close()
