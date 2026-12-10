@@ -26,6 +26,25 @@ FORMATS = {
     "presentation_16_9": (1920, 1080),
 }
 
+
+def format_key(v: Any, default: str = "youtube_thumbnail") -> str:
+    """Map a format name or the AI's or owner's wording ("9:16", "vertical", "TikTok cover", "1:1", "16:9") to a FORMATS key."""
+    t = str(v or "").strip().lower()
+    if t in FORMATS:
+        return t
+    if any(k in t for k in ("9:16", "reel", "tiktok", "short", "vertical", "story", "stories")):
+        return "story_vertical"
+    if any(k in t for k in ("4:5", "portrait")):
+        return "instagram_portrait"
+    if any(k in t for k in ("1:1", "square", "feed")):
+        return "instagram_square"
+    if any(k in t for k in ("2:3", "pinterest", "pin")):
+        return "pinterest_pin"
+    if any(k in t for k in ("16:9", "youtube", "horizontal", "landscape", "wide")):
+        return "youtube_thumbnail"
+    return default
+
+
 FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/inter/Inter-Bold.ttf", "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -364,7 +383,8 @@ def render(design: Dict[str, Any], images: Dict[str, bytes], max_side: Optional[
 
 def thumbnail_template(fmt: str, headline: str, sub: str, brand: Dict[str, Any], has_background: bool,
                        has_logo: bool) -> Dict[str, Any]:
-    W, H = FORMATS.get(fmt, FORMATS["youtube_thumbnail"])
+    fmt = format_key(fmt)
+    W, H = FORMATS[fmt]
     primary = brand.get("primary", "#1688FF")
     layers: List[Dict[str, Any]] = []
     if has_background:

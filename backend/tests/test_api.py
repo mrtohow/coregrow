@@ -613,3 +613,24 @@ def test_design_editor_preview_copy_and_effects(auth):
     assert u.status_code == 200 and u.json()["media_file_id"] != old
     with SessionLocal() as db:
         assert db.get(MediaFile, old) is None
+
+
+def test_thumbnails_accept_ratio_wording(auth, monkeypatch):
+    """The planner may ask for "9:16" instead of a format name; that once crashed the designer with KeyError '9:16'."""
+    from app.services import design
+    assert design.format_key("9:16") == "story_vertical" and design.format_key("Vertical TikTok cover") == "story_vertical"
+    assert design.format_key("1:1") == "instagram_square" and design.format_key("4:5") == "instagram_portrait"
+    assert design.format_key("16:9") == "youtube_thumbnail" and design.format_key("tiktok_cover") == "tiktok_cover"
+    assert design.format_key(None) == design.format_key("something odd") == "youtube_thumbnail"
+
+    def fake(system, user, schema, **kw):
+        return {"data": {"designs": [{"title": "Promo", "headline": "Look bigger", "subline": "London",
+                                      "image_prompt": "office"}]}, "sources": [], "tokens": 1}
+    monkeypatch.setattr(llm, "complete_json", fake)
+    steps = [{"key": "s1", "agent": "designer", "action": "thumbnails", "params": {"count": 1, "format": "9:16", "titles": ["Promo"]}}]
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "direct", "steps": steps}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed", t
+    items = [i for i in auth.get(f"{API}/content").json() if i["title"] == "Thumbnail: Promo"]
+    spec = items[0]["data"]["design"]
+    assert (spec["width"], spec["height"], spec["format"]) == (1080, 1920, "story_vertical")

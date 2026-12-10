@@ -275,7 +275,7 @@ def _brand_background(fmt: str, brand: Dict[str, Any], seed: int) -> bytes:
 
 
 def design_thumbnails(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
-    fmt = p.get("format", "youtube_thumbnail")
+    fmt = design.format_key(p.get("format"))
     titles = p.get("titles") or [i.get("title") for d in ctx.deps.values() for i in (d.get("summary_for_next", {}).get("ideas") or [])]
     titles = [t for t in titles if t][: int(p.get("count", 3))] or ["New video"]
     # backgrounds: OpenAI image generation when its key is saved, else the best still from the owner's own footage
@@ -589,7 +589,7 @@ def plan_instruction(db: Session, task: AITask) -> Dict[str, Any]:
         f"{json.dumps(catalogue)}. Use short keys like s1, s2; depends_on lists keys whose output a step needs. "
         "Typical params: research.trending_topics{subject,count,audience}; strategist.video_ideas{count,brief}; "
         "strategist.scripts{brief}; strategist.captions{platforms}; strategist.content_calendar{days,frequency}; "
-        "designer.thumbnails{count,format}; video_producer.auto_edit{target_seconds,style,versions: any of 'youtube' (16:9), 'reels_tiktok_shorts' (9:16), 'square_feed' (1:1)}; "
+        "designer.thumbnails{count,format: 'youtube_thumbnail' (16:9), 'story_vertical' (9:16), 'instagram_square' (1:1) or 'instagram_portrait' (4:5)}; video_producer.auto_edit{target_seconds,style,versions: any of 'youtube' (16:9), 'reels_tiktok_shorts' (9:16), 'square_feed' (1:1)}; "
         "publisher.prepare_posts{} (this only requests owner approval: publishing is never automatic). "
         + (f"Project context id: {task.project_id}. " if task.project_id else
            "No project is open: footage steps automatically use the project the owner names, else their most recently "
