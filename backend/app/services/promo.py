@@ -3,13 +3,23 @@ library, or a brand-colour backdrop), a slow cinematic push-in, animated on-scre
 scenes, and the logo on the closing brand card. The result is an ordinary editable timeline (the owner can
 open it in the video editor) that the normal renderer turns into an MP4.
 """
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.services.cgproj import (CgProj, ClipDoc, ClipProps, ExportSettings, Keyframe, TextStyle, TimelineDoc, TrackDoc,
-                                 Transform, TransitionDoc)
+from app.services.cgproj import (CgProj, ClipDoc, ClipProps, EffectDoc, ExportSettings, Grade, Keyframe, TextStyle, TimelineDoc,
+                                 TrackDoc, Transform, TransitionDoc)
 
 SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
 XF = 0.4  # crossfade between scenes, seconds
+
+
+def needs_backdrop(w: Any, h: Any, W: int, H: int) -> bool:
+    """A picture whose shape is far from the frame's (a wide photo in a vertical video) is shown whole, over a
+    soft blurred copy of itself, instead of being cropped and blown up."""
+    try:
+        return abs(math.log((float(w) / float(h)) / (W / H))) > math.log(1.3)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return False
 
 
 def aspect_of(v: Any, default: str = "9:16") -> str:
@@ -44,6 +54,7 @@ def build_document(scenes: List[Dict[str, Any]], aspect: str = "9:16", fps: str 
         raise ValueError("A video needs at least one scene")
     W, H = SIZES.get(aspect, SIZES["9:16"])
     vclips: List[ClipDoc] = []
+    backs: List[ClipDoc] = []
     trans: List[TransitionDoc] = []
     texts: List[ClipDoc] = []
     t = 0.0
@@ -54,7 +65,8 @@ def build_document(scenes: List[Dict[str, Any]], aspect: str = "9:16", fps: str 
         start = max(0.0, t - (XF if i else 0.0))
         length = sec + (XF if i else 0.0)
         push = 1.0 + min(0.10, 0.025 * length)  # slow push-in, ~2.5% a second
-        props = ClipProps(transform=Transform(fit="fill"), label=f"Scene {i + 1}",
+        whole = needs_backdrop(s.get("bg_w"), s.get("bg_h"), W, H)
+        props = ClipProps(transform=Transform(fit="fit" if whole else "fill"), label=f"Scene {i + 1}",
                           keyframes={"scale": [Keyframe(t=0, v=1.0), Keyframe(t=round(length, 3), v=round(push, 4))]})
         if s.get("bg_kind") == "video":
             props.volume = 0.0  # the scene picture only; sound comes from the music track
@@ -68,6 +80,13 @@ def build_document(scenes: List[Dict[str, Any]], aspect: str = "9:16", fps: str 
         if vclips:
             trans.append(TransitionDoc(from_clip=vclips[-1].id, to_clip=c.id, type="crossfade", duration=XF))
         vclips.append(c)
+        if whole:
+            lead = c.start - round(t, 3) if i else 0.0  # backdrops sit end to end (no overlap) on their own track
+            backs.append(ClipDoc(media_id=s["bg_id"], start=round(t, 3), in_point=round(c.in_point - lead, 3), out_point=c.out_point,
+                                 props=ClipProps(transform=Transform(fit="fill"), volume=0.0, fade_in=props.fade_in,
+                                                 fade_out=props.fade_out, grade=Grade(exposure=-1.2, saturation=-20),
+                                                 label=f"Scene {i + 1} backdrop"),
+                                 effects=[EffectDoc(type="blur", params={"amount": 30})]))
 
         head, sub = (s.get("headline") or "").strip(), (s.get("sub") or "").strip()
         if head or sub:
@@ -86,7 +105,8 @@ def build_document(scenes: List[Dict[str, Any]], aspect: str = "9:16", fps: str 
                                                  label=f"Scene {i + 1} text")))
         t += sec
     total = round(t, 3)
-    tracks = [TrackDoc(kind="video", name="Scenes", clips=vclips, transitions=trans)]
+    tracks = ([TrackDoc(kind="video", name="Backdrops", clips=backs)] if backs else []) + [
+        TrackDoc(kind="video", name="Scenes", clips=vclips, transitions=trans)]
     last = scenes[-1]
     if logo_id and last.get("brand_card"):
         sec = float(last["seconds"])

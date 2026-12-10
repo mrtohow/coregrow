@@ -575,6 +575,35 @@ def _ready_attachments(ctx: Ctx, wait_s: float = 180) -> List[MediaFile]:
         time.sleep(2)
 
 
+def _without_black_bars(ctx: Ctx, m: MediaFile) -> MediaFile:
+    """Pictures that come with black bars baked in (a wide photo saved inside a square) get a trimmed copy for the
+    video; the original stays as it is."""
+    from PIL import Image
+    import io
+    if m.kind != "image":
+        return m
+    try:
+        im = Image.open(ensure_local(m.storage_key, f"src/{m.id}")).convert("RGB")
+    except Exception:
+        return m
+    w, h = im.size
+    small = im.convert("L").resize((max(1, w // 4), max(1, h // 4)))
+    sw, sh = small.size
+    px = small.load()
+    rows = [y for y in range(sh) if sum(px[x, y] for x in range(sw)) / sw > 14]
+    cols = [x for x in range(sw) if sum(px[x, y] for y in range(sh)) / sh > 14]
+    if not rows or not cols:
+        return m
+    box = (cols[0] * 4, rows[0] * 4, min(w, (cols[-1] + 1) * 4), min(h, (rows[-1] + 1) * 4))
+    if (box[2] - box[0]) * (box[3] - box[1]) > 0.93 * w * h:
+        return m
+    buf = io.BytesIO()
+    im.crop(box).save(buf, "JPEG", quality=92)
+    out = _store_bytes(ctx, buf.getvalue(), f"{Path(m.filename).stem[:80]}-trimmed.jpg")
+    out.width, out.height = box[2] - box[0], box[3] - box[1]
+    return out
+
+
 def _videos_project(ctx: Ctx) -> str:
     from app.models import Project
     pr = ctx.db.query(Project).filter(Project.owner_id == ctx.owner_id, Project.name == "AI videos",
@@ -609,14 +638,27 @@ def make_video(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
            "visual = what the scene should show. For each scene set media to the number of the attached still (from the "
            "owner's own library) that genuinely shows what the scene needs; set media to -1 when none really fits (a branded "
            "backdrop is used instead; never pick unrelated footage just to fill the scene). Set brand_card true only for a "
-           "closing brand/logo scene. In notes, say honestly which scenes need footage the owner doesn't have yet.\n"
+           "closing brand/logo scene and always end with one. Never set media for a picture you judge unsuitable, and never "
+           "use personal or family photos of private people in a business advert unless the brief asks for them. "
+           "notes: at most three short plain sentences to the owner about what footage would make it better; no plans, "
+           "no scene numbers, no instructions to yourself.\n"
            + ("The owner attached these pictures specifically for this video: build the scenes around them, use every one "
               "that reasonably fits (a picture may appear in more than one scene), in an order that tells the story. "
               if chosen else "")
            + f"{'Attached' if chosen else 'Library'} stills: {lib}\nBrief: {brief}")
     r = ctx.ask("Video Producer", ask, schema, images=[b for _, b, _ in stills] or None)
     plan = r["data"]
-    scenes_in = [s for s in plan.get("scenes") or [] if (s.get("headline") or s.get("sub") or s.get("visual"))][:12 if chosen else 8]
+    def has_picture(s):
+        try:
+            return 0 <= int(s.get("media", -1)) < len(stills)
+        except (TypeError, ValueError):
+            return False
+    # a scene with no words and no picture would be an empty coloured screen
+    scenes_in = [s for s in plan.get("scenes") or [] if (s.get("headline") or s.get("sub") or (has_picture(s) and not s.get("brand_card")))
+                 and float(s.get("seconds") or 1) > 0][:12 if chosen else 8]
+    if scenes_in and not any(s.get("brand_card") for s in scenes_in[-1:]):
+        company = ctx.brand().get("company") or "CoreGrow"
+        scenes_in.append({"seconds": 3, "headline": company, "sub": "", "visual": "closing brand card", "media": -1, "brand_card": True})
     if not scenes_in:
         raise ValueError("The AI didn't return any scenes for this video")
     secs = promo.plan_seconds(scenes_in, float(target) if target else None)
@@ -628,7 +670,7 @@ def make_video(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     if logo:
         lm = ctx.db.get(MediaFile, logo.media_file_id)
         logo_id = lm.id if lm and lm.kind == "image" else None
-    scenes, used, backdrops = [], [], 0
+    scenes, used, backdrops, trimmed = [], [], 0, {}
     for n, (s, sec) in enumerate(zip(scenes_in, secs)):
         try:
             idx = int(s.get("media", -1))
@@ -636,8 +678,12 @@ def make_video(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
             idx = -1
         if 0 <= idx < len(stills) and not s.get("brand_card"):
             m, _, at = stills[idx]
+            if m.id not in trimmed:
+                trimmed[m.id] = _without_black_bars(ctx, m)
+            bgm = trimmed[m.id]
             bg_in = min(at, max(0.0, float(m.duration_s or 0) - sec - 0.5)) if m.kind == "video" else 0.0
-            scenes.append({**s, "seconds": sec, "bg_id": m.id, "bg_kind": m.kind, "bg_in": bg_in})
+            scenes.append({**s, "seconds": sec, "bg_id": bgm.id, "bg_kind": bgm.kind, "bg_in": bg_in,
+                           "bg_w": bgm.width, "bg_h": bgm.height})
             used.append(m.filename)
         else:
             bg = _store_bytes(ctx, _brand_background(fmt, brand, n + 7), f"video-backdrop-{n + 1}.png")
@@ -670,7 +716,7 @@ def make_video(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     body = (f"{len(scenes)} scenes, {total:.0f}s, {W}x{H}. "
             + (f"Footage from your library: {', '.join(dict.fromkeys(used))}. " if used else "")
             + (f"{backdrops} scene(s) use a brand-colour backdrop because nothing in your library fits. " if backdrops else "")
-            + (plan.get("notes") or "") + " Open it in the video editor to change any text, clip or timing.")
+            + (plan.get("notes") or "")[:400] + " Open it in the video editor to change any text, clip or timing.")
     out = ctx.content("video", title, body.strip(), {"timeline_ids": [tl.id], "project_id": pid, "render_job_id": job.id,
                                                      "scenes": [{k: s.get(k) for k in ("seconds", "headline", "sub", "visual")}
                                                                 for s in scenes], "aspect": aspect},

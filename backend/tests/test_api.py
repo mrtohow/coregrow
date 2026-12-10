@@ -721,3 +721,50 @@ def test_make_video_uses_attached_pictures(auth, monkeypatch, tmp_path):
     scenes = next(tr for tr in tl.tracks if tr.kind == "video")
     assert [c.media_file_id for c in sorted(scenes.clips, key=lambda c: c.start)] == [ids[1], ids[0]]
     db.close()
+
+
+def test_promo_wide_picture_gets_blurred_backdrop():
+    from app.services import promo
+    scenes = [{"seconds": 3, "headline": "Wide", "bg_id": "wide", "bg_kind": "image", "bg_w": 1920, "bg_h": 1080},
+              {"seconds": 3, "headline": "Tall", "bg_id": "tall", "bg_kind": "image", "bg_w": 1080, "bg_h": 1920}]
+    doc, _ = promo.build_document(scenes, "9:16")
+    back, front = [t for t in doc.tracks if t.kind == "video"]
+    assert back.name == "Backdrops" and [c.media_id for c in back.clips] == ["wide"]
+    assert back.clips[0].effects[0].type == "blur" and back.clips[0].props.transform.fit == "fill"
+    assert [c.props.transform.fit for c in front.clips] == ["fit", "fill"]  # the wide one is shown whole
+
+
+def test_make_video_trims_bars_drops_empty_scenes_and_ends_on_brand(auth, monkeypatch, tmp_path):
+    from PIL import Image, ImageDraw
+    from app.db import SessionLocal
+    from app.models import MediaFile, Timeline
+    from app.services.media import ingest_file
+    me = auth.get(f"{API}/auth/me").json()
+    uid = (me.get("user") or me)["id"]
+    db = SessionLocal()
+    im = Image.new("RGB", (1000, 1000), "black")  # a wide photo saved inside a square with black bars
+    ImageDraw.Draw(im).rectangle((0, 220, 999, 779), fill="#3388CC")
+    path = tmp_path / "barred.jpg"
+    im.save(path, "JPEG")
+    m = ingest_file(db, uid, str(path), "barred.jpg", None, kind_hint="image")
+    m.width, m.height, m.status = 1000, 1000, "ready"
+    db.commit()
+
+    def fake(system, user, schema, **kw):
+        return {"data": {"title": "Bars", "notes": "ok", "scenes": [
+            {"seconds": 2, "headline": "Hello", "sub": "", "visual": "x", "media": 0, "brand_card": False},
+            {"seconds": 2, "headline": "", "sub": "", "visual": "placeholder removed", "media": -1, "brand_card": False}]},
+            "sources": [], "tokens": 1}
+    monkeypatch.setattr(llm, "complete_json", fake)
+    steps = [{"key": "s1", "agent": "video_producer", "action": "make_video", "params": {}}]
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "Make a video from my picture", "steps": steps, "media_ids": [m.id]}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed", t
+    item = next(i for i in auth.get(f"{API}/content").json() if i["title"] == "Bars")
+    assert [s["headline"] for s in item["data"]["scenes"]][0] == "Hello" and len(item["data"]["scenes"]) == 2  # empty one gone, brand card added
+    db.expire_all()
+    tl = db.get(Timeline, item["data"]["timeline_ids"][0])
+    front = next(tr for tr in tl.tracks if tr.kind == "video" and tr.name == "Scenes")
+    first = db.get(MediaFile, sorted(front.clips, key=lambda c: c.start)[0].media_file_id)
+    assert first.filename == "barred-trimmed.jpg" and abs(first.height - 560) <= 8 and first.width == 1000
+    db.close()
