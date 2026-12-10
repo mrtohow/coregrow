@@ -3,6 +3,7 @@ import { CheckCircle2, XCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { useMe } from "@/components/AppShell";
+import { MetaSetupGuide } from "@/components/MetaSetupGuide";
 import { SocialConnections } from "@/components/SocialConnections";
 import { Badge, Button, Card, ErrorBox, Input, Label, PageHeader, StatusBadge } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
@@ -202,14 +203,7 @@ function AppKeysCard({ onChange }: { onChange: () => void }) {
         </div>
         {d.meta && <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium"><Ok ok={d.meta.app_id_set && d.meta.app_secret_set && d.meta.config_id_set} /> Facebook + Instagram (one Meta app)</div>
-          <ol className="list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
-            <li>Instagram must be a <b>professional</b> account (Business or Creator) linked to your <b>Facebook Page</b>.</li>
-            <li>On <a className="text-brand-400 underline" href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">developers.facebook.com → My Apps</a>, click <b>Create app</b> and choose the <b>Business</b> type.</li>
-            <li>Add <b>Facebook Login for Business</b>. Under <b>Configurations → Create</b>, choose <b>User access token</b> and these permissions: <code className="text-ink-100">pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, instagram_content_publish</code>. Copy the <b>Configuration ID</b>.</li>
-            <li><b>App settings → Basic</b>: copy the <b>App ID</b> and <b>App secret</b>.</li>
-            <li>Leave the app in <b>Development</b> mode. You are its admin, so it can post to your own Page and Instagram without App Review. Facebook allows these return addresses automatically in Development mode; if it asks, add them under Valid OAuth Redirect URIs:<br />{d.meta.redirect_uris.map((u: string) => <code key={u} className="block select-all break-all text-ink-100">{u}</code>)}</li>
-            <li>Paste the three values below, save, then click <b>Connect</b> next to Facebook and Instagram.</li>
-          </ol>
+          <MetaSetupGuide status={d.meta} />
           <div><Label>{d.meta.app_id_set ? `App ID (set ${d.meta.app_id_hint})` : "App ID"}</Label>
             <Input autoComplete="off" spellCheck={false} inputMode="numeric" value={meta.id} onChange={(e) => setMeta({ ...meta, id: e.target.value })} /></div>
           <div><Label>{d.meta.app_secret_set ? "App secret (set)" : "App secret"}</Label>
