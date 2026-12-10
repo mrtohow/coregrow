@@ -503,6 +503,147 @@ def auto_edit(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     return {"content_item_ids": [item.id], "timeline_ids": created, "summary_for_next": {"timelines": created}}
 
 
+# --------------------------------------------------------------------------- finished videos
+_ASPECT_FORMAT = {"9:16": "story_vertical", "1:1": "instagram_square", "4:5": "instagram_portrait", "16:9": "presentation_16_9"}
+
+
+def _library_stills(ctx: Ctx, limit: int = 12) -> List[tuple]:
+    """(media, jpeg bytes, seconds into the clip) for the owner's latest videos and photos, so the AI can see
+    what footage it could use. Videos get a still from their middle."""
+    from PIL import Image
+    import io
+    q = ctx.db.query(MediaFile).filter(MediaFile.owner_id == ctx.owner_id, MediaFile.status == "ready")
+    vids = q.filter(MediaFile.kind == "video").order_by(MediaFile.created_at.desc()).limit(limit // 2 + 2).all()
+    imgs = [m for m in q.filter(MediaFile.kind == "image").order_by(MediaFile.created_at.desc()).limit(40).all()
+            if not m.filename.lower().startswith(("sticker-", "thumb-bg-", "thumbnail-"))
+            and (m.width or 0) >= 600 and (m.height or 0) >= 600]
+    out: List[tuple] = []
+    with tempfile.TemporaryDirectory() as td:
+        for m in vids:
+            dur = float(m.duration_s or 0)
+            if dur < 2:
+                continue
+            at = round(dur * 0.4, 2)
+            path = str(Path(td) / f"{m.id}.jpg")
+            try:
+                subprocess.run([get_settings().ffmpeg_path, "-hide_banner", "-loglevel", "error", "-ss", f"{at}",
+                                "-i", ensure_local(m.storage_key, f"src/{m.id}"), "-frames:v", "1", "-vf", "scale=640:-2",
+                                "-q:v", "4", "-y", path], check=True, timeout=60)
+                out.append((m, Path(path).read_bytes(), max(0.0, at - 1.0)))
+            except Exception:
+                continue
+    for m in imgs[: max(0, limit - len(out))]:
+        try:
+            im = Image.open(ensure_local(m.storage_key, f"src/{m.id}")).convert("RGB")
+            im.thumbnail((640, 640))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=80)
+            out.append((m, buf.getvalue(), 0.0))
+        except Exception:
+            continue
+    return out[:limit]
+
+
+def _videos_project(ctx: Ctx) -> str:
+    from app.models import Project
+    pr = ctx.db.query(Project).filter(Project.owner_id == ctx.owner_id, Project.name == "AI videos",
+                                      Project.status != "deleted").first()
+    if not pr:
+        pr = Project(owner_id=ctx.owner_id, name="AI videos", kind="video",
+                     description="Finished videos made by the AI workforce. Open any of them in the editor to change it.")
+        ctx.db.add(pr)
+        ctx.db.flush()
+    return pr.id
+
+
+def make_video(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
+    """A finished, rendered MP4 from a brief: scenes with on-screen text over the best-matching clips or photos from
+    the owner's library (a brand-colour backdrop where nothing fits), a closing brand card with the logo, then a
+    normal render. The timeline stays editable in the video editor."""
+    from app.models import RenderJob
+    from app.services import jobs, promo
+    aspect = promo.aspect_of(p.get("format") or p.get("aspect"), "9:16")
+    target = p.get("target_seconds") or p.get("seconds")
+    brief = p.get("brief") or ctx.task.instruction
+    stills = _library_stills(ctx)
+    item = {"seconds": {"type": "number"}, "headline": STR, "sub": STR, "visual": STR, "media": {"type": "integer"},
+            "brand_card": {"type": "boolean"}}
+    schema = S({"title": STR, "scenes": {"type": "array", "items": S(item)}, "notes": STR})
+    lib = "; ".join(f"{i}: {m.filename} ({m.kind}{f', {round(m.duration_s)}s' if m.kind == 'video' and m.duration_s else ''})"
+                    for i, (m, _, _) in enumerate(stills)) or "none"
+    ask = ("Plan a short finished promo video as scenes. Use the owner's exact on-screen words when the brief gives them "
+           "(keep their wording and punctuation), otherwise write short punchy text: headline up to 8 words, sub optional. "
+           f"{f'Total length about {target} seconds. ' if target else 'Keep it 10-20 seconds unless the brief says otherwise. '}"
+           "visual = what the scene should show. For each scene set media to the number of the attached still (from the "
+           "owner's own library) that genuinely shows what the scene needs; set media to -1 when none really fits (a branded "
+           "backdrop is used instead; never pick unrelated footage just to fill the scene). Set brand_card true only for a "
+           "closing brand/logo scene. In notes, say honestly which scenes need footage the owner doesn't have yet.\n"
+           f"Library stills: {lib}\nBrief: {brief}")
+    r = ctx.ask("Video Producer", ask, schema, images=[b for _, b, _ in stills] or None)
+    plan = r["data"]
+    scenes_in = [s for s in plan.get("scenes") or [] if (s.get("headline") or s.get("sub") or s.get("visual"))][:8]
+    if not scenes_in:
+        raise ValueError("The AI didn't return any scenes for this video")
+    secs = promo.plan_seconds(scenes_in, float(target) if target else None)
+    brand = ctx.brand()
+    fmt = _ASPECT_FORMAT[aspect]
+    logo = ctx.db.query(BrandAsset).filter(BrandAsset.owner_id == ctx.owner_id, BrandAsset.kind == "logo",
+                                           BrandAsset.media_file_id.isnot(None)).first()
+    logo_id = None
+    if logo:
+        lm = ctx.db.get(MediaFile, logo.media_file_id)
+        logo_id = lm.id if lm and lm.kind == "image" else None
+    scenes, used, backdrops = [], [], 0
+    for n, (s, sec) in enumerate(zip(scenes_in, secs)):
+        try:
+            idx = int(s.get("media", -1))
+        except (TypeError, ValueError):
+            idx = -1
+        if 0 <= idx < len(stills) and not s.get("brand_card"):
+            m, _, at = stills[idx]
+            bg_in = min(at, max(0.0, float(m.duration_s or 0) - sec - 0.5)) if m.kind == "video" else 0.0
+            scenes.append({**s, "seconds": sec, "bg_id": m.id, "bg_kind": m.kind, "bg_in": bg_in})
+            used.append(m.filename)
+        else:
+            bg = _store_bytes(ctx, _brand_background(fmt, brand, n + 7), f"video-backdrop-{n + 1}.png")
+            scenes.append({**s, "seconds": sec, "bg_id": bg.id, "bg_kind": "image"})
+            backdrops += 1
+    music = None
+    if p.get("music_media_id"):
+        mm = ctx.db.get(MediaFile, p["music_media_id"])
+        if mm and mm.owner_id == ctx.owner_id and mm.kind == "audio":
+            music = {"id": mm.id, "duration_s": mm.duration_s}
+    title = (plan.get("title") or "AI video")[:100]
+    doc, total = promo.build_document(scenes, aspect, primary=brand["primary"], logo_id=logo_id, music=music, name=title)
+    pid = _videos_project(ctx)
+    W, H = promo.SIZES[aspect]
+    tl = Timeline(project_id=pid, name=title, width=W, height=H, fps=doc.timeline.fps)
+    ctx.db.add(tl)
+    ctx.db.flush()
+    cgproj.apply_document(ctx.db, tl, doc, ctx.owner_id)
+    ctx.db.flush()
+    full = cgproj.to_document(ctx.db, tl)
+    full.export = doc.export
+    from app.services import render
+    job = RenderJob(project_id=pid, timeline_id=tl.id, settings=full.export.model_dump(), plan=render.plan_export(full),
+                    cgproj_snapshot=full.model_dump(), processing={"target": "local", "note": "Rendered by the AI workforce"})
+    ctx.db.add(job)
+    ctx.db.commit()
+    job = jobs.run_render_job(ctx.db, job.id)
+    if job.status != "completed" or not job.output_media_id:
+        raise RuntimeError(f"The video was built but its render failed: {job.error or job.status}")
+    body = (f"{len(scenes)} scenes, {total:.0f}s, {W}x{H}. "
+            + (f"Footage from your library: {', '.join(dict.fromkeys(used))}. " if used else "")
+            + (f"{backdrops} scene(s) use a brand-colour backdrop because nothing in your library fits. " if backdrops else "")
+            + (plan.get("notes") or "") + " Open it in the video editor to change any text, clip or timing.")
+    out = ctx.content("video", title, body.strip(), {"timeline_ids": [tl.id], "project_id": pid, "render_job_id": job.id,
+                                                     "scenes": [{k: s.get(k) for k in ("seconds", "headline", "sub", "visual")}
+                                                                for s in scenes], "aspect": aspect},
+                      media_file_id=job.output_media_id, needs_approval=True)
+    return {"content_item_ids": [out.id], "timeline_ids": [tl.id],
+            "summary_for_next": {"video": title, "seconds": total, "backdrop_scenes": backdrops}}
+
+
 def generate_captions(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     tl_id = p.get("timeline_id") or next((t for d in ctx.deps.values() for t in d.get("timeline_ids", [])), None)
     if not tl_id:
@@ -566,7 +707,8 @@ AGENTS: Dict[str, Dict[str, Callable[[Ctx, Dict[str, Any]], Dict[str, Any]]]] = 
     "strategist": {"video_ideas": video_ideas, "scripts": write_scripts, "captions": platform_captions,
                    "content_calendar": content_calendar},
     "designer": {"thumbnails": design_thumbnails},
-    "video_producer": {"footage_feedback": footage_feedback, "auto_edit": auto_edit, "captions": generate_captions},
+    "video_producer": {"footage_feedback": footage_feedback, "auto_edit": auto_edit, "make_video": make_video,
+                       "captions": generate_captions},
     "publisher": {"prepare_posts": prepare_posts},
     "analyst": {"performance_report": performance_report},
 }
@@ -590,6 +732,13 @@ def plan_instruction(db: Session, task: AITask) -> Dict[str, Any]:
         "Typical params: research.trending_topics{subject,count,audience}; strategist.video_ideas{count,brief}; "
         "strategist.scripts{brief}; strategist.captions{platforms}; strategist.content_calendar{days,frequency}; "
         "designer.thumbnails{count,format: 'youtube_thumbnail' (16:9), 'story_vertical' (9:16), 'instagram_square' (1:1) or 'instagram_portrait' (4:5)}; video_producer.auto_edit{target_seconds,style,versions: any of 'youtube' (16:9), 'reels_tiktok_shorts' (9:16), 'square_feed' (1:1)}; "
+        "video_producer.make_video{brief,target_seconds,format: '9:16', '1:1', '4:5' or '16:9'} makes a FINISHED, rendered "
+        "MP4 from a brief: scenes with the owner's on-screen text, cinematic motion and transitions over matching clips or "
+        "photos from their library (brand-colour backdrops where nothing fits) and a closing logo card. Use it whenever the "
+        "owner asks to create, make or produce a video, promo or advert (pass their full wording, including scene text, as "
+        "brief); use auto_edit only to cut their own footage into an edit. Never answer a video request with ideas or "
+        "scripts alone. The tools cannot film or generate new realistic footage, so say in the summary when scenes "
+        "will use a branded backdrop until the owner adds matching footage. "
         "publisher.prepare_posts{} (this only requests owner approval: publishing is never automatic). "
         + (f"Project context id: {task.project_id}. " if task.project_id else
            "No project is open: footage steps automatically use the project the owner names, else their most recently "

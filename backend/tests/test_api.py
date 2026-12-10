@@ -634,3 +634,49 @@ def test_thumbnails_accept_ratio_wording(auth, monkeypatch):
     items = [i for i in auth.get(f"{API}/content").json() if i["title"] == "Thumbnail: Promo"]
     spec = items[0]["data"]["design"]
     assert (spec["width"], spec["height"], spec["format"]) == (1080, 1920, "story_vertical")
+
+
+def test_promo_document_layout():
+    from app.services import promo
+    scenes = [{"seconds": 3, "headline": "Your Business Deserves More.", "bg_id": "a", "bg_kind": "video", "bg_in": 2},
+              {"seconds": 4, "headline": "Websites. Content. Video.", "bg_id": "b", "bg_kind": "image"},
+              {"seconds": 3, "headline": "MAKE YOUR BUSINESS LOOK BIGGER.", "sub": "COREGROW – LONDON", "bg_id": "c",
+               "bg_kind": "image", "brand_card": True}]
+    doc, total = promo.build_document(scenes, "9:16", logo_id="logo")
+    assert total == 10 and (doc.timeline.width, doc.timeline.height) == (1080, 1920) and doc.export.aspect == "9:16"
+    v = next(t for t in doc.tracks if t.kind == "video")
+    assert [c.media_id for c in v.clips] == ["a", "b", "c"] and len(v.transitions) == 2
+    assert v.clips[0].in_point == 2 and v.clips[0].props.volume == 0  # footage picture only
+    assert abs(doc.duration() - 10) < 0.01
+    texts = next(t for t in doc.tracks if t.kind == "text").clips
+    assert [c.props.text for c in texts] == ["Your Business Deserves More.", "Websites. Content. Video.", "MAKE YOUR BUSINESS LOOK BIGGER."]
+    assert texts[2].props.style.sub == "COREGROW – LONDON" and texts[2].props.style.position == "center"
+    assert next(t for t in doc.tracks if t.kind == "graphics").clips[0].media_id == "logo"
+    assert promo.aspect_of("Vertical for Reels") == "9:16" and promo.aspect_of("16:9") == "16:9" and promo.aspect_of(None) == "9:16"
+    assert promo.plan_seconds([{"seconds": 3}, {"seconds": 4}, {"seconds": 3}], 20) == [6.0, 8.0, 6.0]
+
+
+def test_make_video_renders_a_finished_mp4(auth, monkeypatch):
+    """A video request ends in a rendered MP4 waiting for approval, even with an empty library (brand backdrops)."""
+    seen = {}
+
+    def fake(system, user, schema, **kw):
+        seen["prompt"] = user
+        return {"data": {"title": "CoreGrow promo", "notes": "Scene 1 needs footage of a business owner.", "scenes": [
+            {"seconds": 2, "headline": "Your Business Deserves More.", "sub": "", "visual": "owner at work", "media": -1, "brand_card": False},
+            {"seconds": 2, "headline": "MAKE YOUR BUSINESS LOOK BIGGER.", "sub": "COREGROW – LONDON", "visual": "brand card",
+             "media": -1, "brand_card": True}]}, "sources": [], "tokens": 3}
+    monkeypatch.setattr(llm, "complete_json", fake)
+    steps = [{"key": "s1", "agent": "video_producer", "action": "make_video",
+              "params": {"brief": "10-second promo", "target_seconds": 4, "format": "9:16"}}]
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "Make a promo video", "steps": steps}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed", t
+    assert "10-second promo" in seen["prompt"]
+    jobs = auth.get(f"{API}/renders").json()
+    assert jobs and jobs[0]["status"] == "completed", jobs
+    assert (jobs[0]["plan"]["width"], jobs[0]["plan"]["height"]) == (1080, 1920) and abs(jobs[0]["plan"]["duration_s"] - 4) < 0.05
+    item = next(i for i in auth.get(f"{API}/content").json() if i["title"] == "CoreGrow promo")
+    assert item["kind"] == "video" and item["media_file_id"] == jobs[0]["output_media_id"]
+    assert "brand-colour backdrop" in item["body"] and "business owner" in item["body"]
+    assert any(a["content_item_id"] == item["id"] for a in auth.get(f"{API}/approvals").json())
