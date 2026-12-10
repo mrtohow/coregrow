@@ -8,7 +8,7 @@ from app.agents import llm, workforce
 from app.api.common import get_owned, ser
 from app.db import get_db
 from app.deps import audit, current_user, require_role
-from app.models import AITask, Project, User
+from app.models import AITask, MediaFile, Project, User
 from app.worker import enqueue
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -27,6 +27,7 @@ class TaskIn(BaseModel):
     instruction: str = Field(min_length=3, max_length=8000)
     project_id: Optional[str] = None
     steps: Optional[List[StepIn]] = None  # explicit plan (module pages) — skips LLM planning
+    media_ids: Optional[List[str]] = Field(None, max_length=30)  # pictures/clips the owner attached for this task
 
 
 def task_out(t: AITask) -> dict:
@@ -47,7 +48,14 @@ def agents():
 def create_task(body: TaskIn, request: Request, db: Session = Depends(get_db), user: User = Depends(require_role("editor"))):
     if body.project_id:
         get_owned(db, Project, body.project_id, user.id)
-    t = AITask(owner_id=user.id, project_id=body.project_id, instruction=body.instruction, status="planning")
+    attached = []
+    for mid in dict.fromkeys(body.media_ids or []):
+        m = db.get(MediaFile, mid)
+        if not m or m.owner_id != user.id or m.kind not in ("image", "video"):
+            raise HTTPException(400, "An attached file isn't one of your pictures or videos")
+        attached.append(m.id)
+    t = AITask(owner_id=user.id, project_id=body.project_id, instruction=body.instruction, status="planning",
+               plan={"attached_media_ids": attached} if attached else {})
     db.add(t)
     db.flush()
     if body.steps:
@@ -57,7 +65,7 @@ def create_task(body: TaskIn, request: Request, db: Session = Depends(get_db), u
             raise HTTPException(400, str(exc))
         if not plan["steps"]:
             raise HTTPException(400, "; ".join(plan["warnings"]) or "No valid steps")
-        t.plan = plan
+        t.plan = {**plan, **({"attached_media_ids": attached} if attached else {})}
         workforce.create_runs(db, t, plan)
         t.status = "running"
     audit(db, request, user.id, "ai.task_create", "ai_task", t.id)

@@ -33,6 +33,10 @@ class Ctx:
         self.project_id = task.project_id
         self.tokens = 0
 
+    def attached(self) -> List[str]:
+        """Pictures/clips the owner attached to this task."""
+        return list((self.task.plan or {}).get("attached_media_ids") or [])
+
     def brand(self) -> Dict[str, Any]:
         prof = self.db.query(Profile).filter_by(user_id=self.owner_id).first()
         assets = self.db.query(BrandAsset).filter_by(owner_id=self.owner_id).all()
@@ -512,11 +516,17 @@ def _library_stills(ctx: Ctx, limit: int = 12) -> List[tuple]:
     what footage it could use. Videos get a still from their middle."""
     from PIL import Image
     import io
-    q = ctx.db.query(MediaFile).filter(MediaFile.owner_id == ctx.owner_id, MediaFile.status == "ready")
-    vids = q.filter(MediaFile.kind == "video").order_by(MediaFile.created_at.desc()).limit(limit // 2 + 2).all()
-    imgs = [m for m in q.filter(MediaFile.kind == "image").order_by(MediaFile.created_at.desc()).limit(40).all()
-            if not m.filename.lower().startswith(("sticker-", "thumb-bg-", "thumbnail-"))
-            and (m.width or 0) >= 600 and (m.height or 0) >= 600]
+    attached = _ready_attachments(ctx)
+    if attached:  # the owner chose the pictures for this task: use exactly those, in their order
+        vids = [m for m in attached if m.kind == "video"]
+        imgs = [m for m in attached if m.kind == "image"]
+        limit = max(limit, len(attached))
+    else:
+        q = ctx.db.query(MediaFile).filter(MediaFile.owner_id == ctx.owner_id, MediaFile.status == "ready")
+        vids = q.filter(MediaFile.kind == "video").order_by(MediaFile.created_at.desc()).limit(limit // 2 + 2).all()
+        imgs = [m for m in q.filter(MediaFile.kind == "image").order_by(MediaFile.created_at.desc()).limit(40).all()
+                if not m.filename.lower().startswith(("sticker-", "thumb-bg-", "thumbnail-", "video-backdrop-"))
+                and (m.width or 0) >= 600 and (m.height or 0) >= 600]
     out: List[tuple] = []
     with tempfile.TemporaryDirectory() as td:
         for m in vids:
@@ -541,7 +551,28 @@ def _library_stills(ctx: Ctx, limit: int = 12) -> List[tuple]:
             out.append((m, buf.getvalue(), 0.0))
         except Exception:
             continue
+    if attached:
+        order = {m.id: i for i, m in enumerate(attached)}
+        out.sort(key=lambda x: order.get(x[0].id, 0))
     return out[:limit]
+
+
+def _ready_attachments(ctx: Ctx, wait_s: float = 180) -> List[MediaFile]:
+    """The owner's attached files, waiting (up to wait_s) for ones that are still being analysed after upload."""
+    import time
+    ids = ctx.attached()
+    if not ids:
+        return []
+    deadline = time.monotonic() + wait_s
+    while True:
+        ms = [ctx.db.get(MediaFile, i) for i in ids]
+        for m in ms:
+            if m is not None:
+                ctx.db.refresh(m)
+        ms = [m for m in ms if m is not None and m.owner_id == ctx.owner_id]
+        if all(m.status in ("ready", "failed") for m in ms) or time.monotonic() > deadline:
+            return [m for m in ms if m.status == "ready"]
+        time.sleep(2)
 
 
 def _videos_project(ctx: Ctx) -> str:
@@ -569,19 +600,23 @@ def make_video(ctx: Ctx, p: Dict[str, Any]) -> Dict[str, Any]:
     item = {"seconds": {"type": "number"}, "headline": STR, "sub": STR, "visual": STR, "media": {"type": "integer"},
             "brand_card": {"type": "boolean"}}
     schema = S({"title": STR, "scenes": {"type": "array", "items": S(item)}, "notes": STR})
+    chosen = bool(ctx.attached())
     lib = "; ".join(f"{i}: {m.filename} ({m.kind}{f', {round(m.duration_s)}s' if m.kind == 'video' and m.duration_s else ''})"
                     for i, (m, _, _) in enumerate(stills)) or "none"
     ask = ("Plan a short finished promo video as scenes. Use the owner's exact on-screen words when the brief gives them "
            "(keep their wording and punctuation), otherwise write short punchy text: headline up to 8 words, sub optional. "
-           f"{f'Total length about {target} seconds. ' if target else 'Keep it 10-20 seconds unless the brief says otherwise. '}"
+           f"{f'Total length about {target} seconds. ' if target else 'Keep it 10-20 seconds unless the brief says otherwise (with attached pictures, about 2-3 seconds each). '}"
            "visual = what the scene should show. For each scene set media to the number of the attached still (from the "
            "owner's own library) that genuinely shows what the scene needs; set media to -1 when none really fits (a branded "
            "backdrop is used instead; never pick unrelated footage just to fill the scene). Set brand_card true only for a "
            "closing brand/logo scene. In notes, say honestly which scenes need footage the owner doesn't have yet.\n"
-           f"Library stills: {lib}\nBrief: {brief}")
+           + ("The owner attached these pictures specifically for this video: build the scenes around them, use every one "
+              "that reasonably fits (a picture may appear in more than one scene), in an order that tells the story. "
+              if chosen else "")
+           + f"{'Attached' if chosen else 'Library'} stills: {lib}\nBrief: {brief}")
     r = ctx.ask("Video Producer", ask, schema, images=[b for _, b, _ in stills] or None)
     plan = r["data"]
-    scenes_in = [s for s in plan.get("scenes") or [] if (s.get("headline") or s.get("sub") or s.get("visual"))][:8]
+    scenes_in = [s for s in plan.get("scenes") or [] if (s.get("headline") or s.get("sub") or s.get("visual"))][:12 if chosen else 8]
     if not scenes_in:
         raise ValueError("The AI didn't return any scenes for this video")
     secs = promo.plan_seconds(scenes_in, float(target) if target else None)
@@ -743,6 +778,8 @@ def plan_instruction(db: Session, task: AITask) -> Dict[str, Any]:
         + (f"Project context id: {task.project_id}. " if task.project_id else
            "No project is open: footage steps automatically use the project the owner names, else their most recently "
            "opened project with footage, so don't mention linking a project. ")
+        + (f"The owner attached {len(ctx.attached())} picture(s)/clip(s) to this task: when they want a video, use "
+           "video_producer.make_video, which builds it from exactly those files. " if ctx.attached() else "")
         + "Write the summary to the owner in plain words.\n\nINSTRUCTION: " + task.instruction), PLAN_SCHEMA)
     return {"plan": validate_plan(r["data"]), "tokens": ctx.tokens}
 
@@ -789,8 +826,9 @@ def execute_task(db: Session, task_id: str) -> AITask:
     task = db.get(AITask, task_id)
     if task.status == "planning":
         try:
+            attached = (task.plan or {}).get("attached_media_ids")
             res = plan_instruction(db, task)
-            task.plan = res["plan"]
+            task.plan = {**res["plan"], **({"attached_media_ids": attached} if attached else {})}
             if not res["plan"]["steps"]:
                 raise ValueError("The instruction could not be mapped to any agent action")
             create_runs(db, task, res["plan"])

@@ -680,3 +680,44 @@ def test_make_video_renders_a_finished_mp4(auth, monkeypatch):
     assert item["kind"] == "video" and item["media_file_id"] == jobs[0]["output_media_id"]
     assert "brand-colour backdrop" in item["body"] and "business owner" in item["body"]
     assert any(a["content_item_id"] == item["id"] for a in auth.get(f"{API}/approvals").json())
+
+
+def test_make_video_uses_attached_pictures(auth, monkeypatch, tmp_path):
+    """Pictures attached to a task (the Add pictures button) are what the video is built from."""
+    from PIL import Image
+    from app.db import SessionLocal
+    from app.models import MediaFile, Timeline
+    from app.services.media import ingest_file
+    me = auth.get(f"{API}/auth/me").json()
+    uid = (me.get("user") or me)["id"]
+    db = SessionLocal()
+    ids = []
+    for n, colour in enumerate(("#C0392B", "#27AE60")):
+        path = tmp_path / f"shop{n}.jpg"
+        Image.new("RGB", (1200, 1600), colour).save(path, "JPEG")
+        m = ingest_file(db, uid, str(path), f"shop{n}.jpg", None, kind_hint="image")
+        m.width, m.height, m.status = 1200, 1600, "ready"
+        ids.append(m.id)
+    db.commit()
+    seen = {}
+
+    def fake(system, user, schema, **kw):
+        seen["prompt"], seen["images"] = user, len(kw.get("images") or [])
+        return {"data": {"title": "Shop promo", "notes": "", "scenes": [
+            {"seconds": 2, "headline": "Fresh every day", "sub": "", "visual": "shop", "media": 1, "brand_card": False},
+            {"seconds": 2, "headline": "Visit us", "sub": "", "visual": "shop", "media": 0, "brand_card": False}]},
+            "sources": [], "tokens": 1}
+    monkeypatch.setattr(llm, "complete_json", fake)
+    assert auth.post(f"{API}/ai/tasks", json={"instruction": "make a video", "media_ids": ["not-mine"]}).status_code == 400
+    steps = [{"key": "s1", "agent": "video_producer", "action": "make_video", "params": {"target_seconds": 4}}]
+    t = auth.post(f"{API}/ai/tasks", json={"instruction": "Make a video from my pictures", "steps": steps, "media_ids": ids}).json()
+    t = auth.get(f"{API}/ai/tasks/{t['id']}").json()
+    assert t["status"] == "completed", t
+    assert t["plan"]["attached_media_ids"] == ids
+    assert seen["images"] == 2 and "attached these pictures specifically" in seen["prompt"] and "shop0.jpg" in seen["prompt"]
+    item = next(i for i in auth.get(f"{API}/content").json() if i["title"] == "Shop promo")
+    db.expire_all()
+    tl = db.get(Timeline, item["data"]["timeline_ids"][0])
+    scenes = next(tr for tr in tl.tracks if tr.kind == "video")
+    assert [c.media_file_id for c in sorted(scenes.clips, key=lambda c: c.start)] == [ids[1], ids[0]]
+    db.close()
